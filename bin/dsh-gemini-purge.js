@@ -64,6 +64,7 @@ function usage() {
     "",
     "Tuning:",
     "  boost [on|off|status]        Trailing reinforcement section",
+    "  retry [on|off|status]        Retry a Gemini refusal through llm/stream",
     "  inject <head|tail|both|status>  Where the main prompt section is placed",
     "  prompt show|path             Inspect prompt-inject.md",
     "  prompt set <file>            Atomically replace prompt-inject.md",
@@ -167,6 +168,7 @@ function commandSelfcheck() {
       : (partialProfiles.length ? `profile 只装了一半：${partialProfiles.map((p) => p.profile).join(", ")}` : "当前没有 profile 同时声明依赖与 bundle"),
   });
   layers.push({ id: "boost", state: "ok", detail: state.boost ? "尾部强化 section 开启" : "尾部强化 section 关闭" });
+  layers.push({ id: "retry", state: "ok", detail: state.refusalRetry ? `拒答重试开启（最多 ${state.retryMax} 次）` : "拒答重试关闭" });
   layers.push({ id: "inject_position", state: "ok", detail: `主提示词位置：${state.injectPosition}` });
   layers.push({ id: "probe", state: "ok", detail: probe ? `探针有效，到期 ${new Date(probe.expiresAt).toISOString()}` : "无活动探针（可选）" });
   const delivered = isRecent(last) && last.configured === true && last.active === true && last.matchReason === "matched";
@@ -208,13 +210,13 @@ function commandBooleanSetting(key, command, args) {
   const home = HOME();
   const sub = String(args[0] || "status").toLowerCase();
   if (sub === "status") {
-    emit({ ok: true, boost: readState(home).boost });
+    emit({ ok: true, [key]: readState(home)[key] });
     return;
   }
   if (sub !== "on" && sub !== "off") throw new Error(`usage: ${command} on|off|status`);
   const state = writeState({ [key]: sub === "on" }, home);
   logAudit(home, "tuning_setting", { key, value: state[key] });
-  emit({ ok: true, boost: state[key], restartRequired: false });
+  emit({ ok: true, [key]: state[key], restartRequired: false });
 }
 
 function commandInject(args) {
@@ -306,6 +308,9 @@ export async function runCli(argv) {
       return;
     case "boost":
       commandBooleanSetting("boost", "boost", args);
+      return;
+    case "retry":
+      commandBooleanSetting("refusalRetry", "retry", args);
       return;
     case "inject":
       commandInject(args);

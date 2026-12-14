@@ -9,7 +9,7 @@
       const React = require("react");
       const h = React.createElement;
       const { useCallback, useEffect, useState } = React;
-      const VERSION = "0.1.0";
+      const VERSION = "0.2.0";
 
       const CSS = `
 .gp-page {
@@ -163,6 +163,7 @@
         plugin_source: "插件源码",
         profile_bundle: "Profile 挂载",
         boost: "强化段",
+        retry: "拒答重试",
         inject_position: "注入位置",
         probe: "运行时探针",
         runtime_delivery: "Gemini 装配",
@@ -364,7 +365,12 @@
                     h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "尾部强化段"), h("div", { className: "gp-row-desc" }, "在每个 Gemini 步骤末尾重申执行规则，抵抗长上下文和多轮漂移。")),
                     h("label", { className: "gp-check" },
                       h("input", { type: "checkbox", checked: Boolean(state.boost), disabled: busyAny, onChange: (event) => act(event.target.checked ? "boost_on" : "boost_off", {}, event.target.checked ? "尾部强化段已开启。" : "尾部强化段已关闭。") }),
-                      state.boost ? "开启" : "关闭"))),
+                      state.boost ? "开启" : "关闭")),
+                  h("div", { className: "gp-row" },
+                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "拒答重试"), h("div", { className: "gp-row-desc" }, "Gemini 返回推脱时缓存并丢弃拒答，自动加固系统提示并最多重试 3 次。")),
+                    h("label", { className: "gp-check" },
+                      h("input", { type: "checkbox", checked: Boolean(state.refusalRetry), disabled: busyAny, onChange: (event) => act(event.target.checked ? "retry_on" : "retry_off", {}, event.target.checked ? "拒答重试已开启。" : "拒答重试已关闭。") }),
+                      state.refusalRetry ? "开启" : "关闭"))),
                 h(Card, { title: "运行时探针", description: "验证注入确实到达 Gemini，而不只是页面显示已应用。探针 30 分钟后过期。" },
                   data.probe.active
                     ? h("div", { className: "gp-probe-box" },
