@@ -1,0 +1,16 @@
+# dsh-gemini-purge bundle patch
+#
+# The bundle adds one plugin to the active DSH profile. The plugin registers
+# only dynamic systemPrompt sections, so it needs no host binary patches.
+- insert:
+    - id: dsh-gemini-purge
+      name: dsh-gemini-purge
+      config:
+        enabled: true
+        providers:
+          - aistudio
+          - google
+          - gemini
+        models:
+          - gemini
+        includeWhenUnknown: false
