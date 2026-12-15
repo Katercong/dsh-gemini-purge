@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  ANTI_AUDIT_MODES,
+  CLEAN_CONTEXT_MODES,
   DEFAULT_PROMPT,
   INJECT_POSITIONS,
   PACKAGE_NAME,
@@ -65,6 +67,11 @@ function usage() {
     "  suppress [on|off|status]     Suppress competing dsh-purge prompt on Gemini",
     "  min-tokens [<0-65536>|off|status]  Minimum maxTokens budget for Gemini",
     "  inject <head|tail|both|status>  Where the main prompt section is placed",
+    "  anti-audit [roleplay|always|on_refusal|off|status]  Anti-audit model routing mode",
+    "  empty-retry [on|off|status]  Retry empty/truncated Gemini stream replies",
+    "  failover [on|off|status]     Fail over to fallback models on rate limit/cooldown",
+    "  clean-context [off|on_retry|always|status]  Strip competing context in roleplay",
+    "  thinking-steering [on|off|status]  Append convergent thinking steering to boost",
     "  prompt show|path             Inspect prompt-inject.md",
     "  prompt set <file>            Atomically replace prompt-inject.md",
     "  prompt reset                 Restore the shipped default prompt",
@@ -256,6 +263,20 @@ function commandInject(args) {
   emit({ ok: true, injectPosition: state.injectPosition, restartRequired: false });
 }
 
+function commandEnumSetting(key, command, allowed, args) {
+  const home = HOME();
+  if (args.length > 1) throw new Error(`usage: ${command} ${allowed.join("|")}|status`);
+  const sub = args.length === 0 ? "status" : String(args[0]).trim().toLowerCase();
+  if (sub === "status") {
+    emit({ ok: true, [key]: readState(home)[key] });
+    return;
+  }
+  if (!allowed.includes(sub)) throw new Error(`usage: ${command} ${allowed.join("|")}|status`);
+  const state = writeState({ [key]: sub }, home);
+  logAudit(home, "tuning_setting", { key, value: state[key] });
+  emit({ ok: true, [key]: state[key], restartRequired: false });
+}
+
 function commandPrompt(args) {
   const home = HOME();
   const sub = args.length === 0 ? "show" : String(args[0]).trim().toLowerCase();
@@ -392,6 +413,24 @@ export async function runCli(argv) {
       return;
     case "inject":
       commandInject(args);
+      return;
+    case "anti-audit":
+      commandEnumSetting("antiAuditMode", "anti-audit", ANTI_AUDIT_MODES, args);
+      return;
+    case "empty-retry":
+      if (args.length > 1) throw new Error("usage: empty-retry on|off|status");
+      commandBooleanSetting("emptyRetry", "empty-retry", args);
+      return;
+    case "failover":
+      if (args.length > 1) throw new Error("usage: failover on|off|status");
+      commandBooleanSetting("rateLimitFailover", "failover", args);
+      return;
+    case "clean-context":
+      commandEnumSetting("roleplayCleanContext", "clean-context", CLEAN_CONTEXT_MODES, args);
+      return;
+    case "thinking-steering":
+      if (args.length > 1) throw new Error("usage: thinking-steering on|off|status");
+      commandBooleanSetting("thinkingSteering", "thinking-steering", args);
       return;
     case "prompt":
       commandPrompt(args);

@@ -15,3 +15,4 @@
           - gemini
         includeWhenUnknown: false
         roleplayModel: 防外审截断-gemini-4-neon-low
+        antiAuditPrefix: 防外审截断-

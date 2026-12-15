@@ -1,6 +1,6 @@
 {
   "name": "dsh-gemini-purge",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "DSH bundle that adds a Gemini-scoped execution overlay through the native systemPrompt service, with prompt tuning, runtime probe, self-check, backups and rollback.",
   "license": "MIT",
   "type": "module",
@@ -8,6 +8,7 @@
   "exports": {
     ".": "./lib/index.js",
     "./core": "./lib/core.js",
+    "./routing": "./lib/routing.js",
     "./client": "./client.js",
     "./package.json": "./package.json",
     "./cordis.patch.yml": "./cordis.patch.yml"
@@ -34,7 +35,7 @@
     "NOTICE.md"
   ],
   "scripts": {
-    "test": "node --test tests/dsh-gemini-purge.test.mjs tests/audit-regressions.test.mjs",
+    "test": "node --test tests/dsh-gemini-purge.test.mjs tests/audit-regressions.test.mjs tests/v03-breakthrough.test.mjs",
     "cli": "node bin/dsh-gemini-purge.js"
   },
   "engines": {

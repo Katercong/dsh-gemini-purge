@@ -12,7 +12,7 @@
       const useRef = typeof React.useRef === "function"
         ? React.useRef
         : ((initial) => useState(() => ({ current: initial }))[0]);
-      const VERSION = "0.2.0";
+      const VERSION = "0.3.0";
 
       const CSS = `
 .gp-page {
@@ -70,6 +70,7 @@
 .gp-input { width: 82px; text-align: right; }
 .gp-input:focus, .gp-select:focus { outline: none; border-color: var(--dsw-alias-label-brand, #6f8fff); }
 .gp-routing { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--dsw-alias-border-l1, #303030); display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; }
+.gp-cooldown-row { flex: 1 0 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--dsw-alias-label-warning, #d9a23a) 40%, var(--dsw-alias-border-l1, #3a3a3a)); border-radius: 8px; background: color-mix(in srgb, var(--dsw-alias-label-warning, #d9a23a) 10%, transparent); font-size: 12px; }
 .gp-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--dsw-alias-border-l1, #303030); }
 .gp-row:first-of-type { border-top: 0; padding-top: 1px; }
 .gp-row-label { min-width: 0; }
@@ -217,7 +218,10 @@
         prune: "清理快照",
         assemble_filter: "冲突过滤安装",
         assemble_filter_error: "冲突过滤异常",
-        roleplay_model_rewrite: "剧场模型改写",
+        stream_sanitize: "出站冲突清洗",
+        roleplay_model_rewrite: "防外审模型改写",
+        rate_limit_failover: "429 模型切换",
+        cooldowns_cleared: "清空冷却",
         refusal_retry: "触发拒答重试",
         refusal_retry_outcome: "重试结果",
         retry_hook_error: "重试钩子异常",
@@ -232,6 +236,11 @@
         suppressOtherPurge: "过滤 dsh-purge",
         minMaxTokens: "最小输出预算",
         injectPosition: "注入位置",
+        antiAuditMode: "防外审策略",
+        emptyRetry: "静默/空输出重试",
+        rateLimitFailover: "429 故障转移",
+        roleplayCleanContext: "剧场减噪",
+        thinkingSteering: "思维链定向",
       };
       const OUTCOME_LABELS = {
         recovered: "重试成功",
@@ -241,13 +250,48 @@
         stream_error: "流错误",
       };
       const POSITION_LABELS = { head: "头部", tail: "尾部", both: "两头" };
+      const ANTI_AUDIT_LABELS = { roleplay: "仅剧场", always: "全部", on_refusal: "拒答升级", off: "关闭" };
+      const CLEAN_CONTEXT_LABELS = { off: "关闭", on_retry: "重试时", always: "始终" };
+      const RETRY_REASON_LABELS = {
+        empty_thinking_exhausted: "思考耗尽",
+        safety_block: "外审拦截",
+        empty_output: "空输出",
+      };
       const OVERALL_LABELS = { ok: "已就绪", pending: "待完成", broken: "有异常" };
       const MIN_TOKEN_PRESETS = [0, 4096, 8192, 16384];
 
+      function safeText(value) {
+        if (value == null) return "";
+        if (typeof value === "string") return value;
+        if (typeof value === "number" || typeof value === "boolean") return String(value);
+        if (typeof value === "object") {
+          if (typeof value.message === "string" && value.message) return value.message;
+          try {
+            const json = JSON.stringify(value);
+            return json && json !== "{}" ? json : "";
+          } catch {
+            return "";
+          }
+        }
+        return String(value);
+      }
+
       function fmtTime(value) {
         if (!value) return "—";
+        if (typeof value === "object" && !(value instanceof Date)) return safeText(value) || "—";
         const date = new Date(value);
-        return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
+        return Number.isNaN(date.getTime()) ? (safeText(value) || "—") : date.toLocaleString();
+      }
+
+      function fmtCooldown(item) {
+        if (!item || typeof item !== "object") return "";
+        const model = safeText(item.model) || "unknown";
+        let ms = Number(item.remainingMs);
+        if (!Number.isFinite(ms) && Number.isFinite(Number(item.until))) {
+          ms = Number(item.until) - Date.now();
+        }
+        const mins = Number.isFinite(ms) && ms > 0 ? Math.max(1, Math.ceil(ms / 60000)) : 0;
+        return mins > 0 ? `${model} (${mins} 分钟)` : model;
       }
 
       function byteLength(text) {
@@ -270,65 +314,113 @@
         if (entry.source === "panel") parts.push("页面");
         switch (entry.action) {
           case "tuning_setting": {
-            const key = SETTING_LABELS[entry.key] || entry.key || "";
-            if (key) parts.push(`${key}=${String(entry.value)}`);
+            const keyName = typeof entry.key === "string" ? entry.key : safeText(entry.key);
+            const key = SETTING_LABELS[keyName] || keyName;
+            if (key) parts.push(`${key}=${safeText(entry.value)}`);
             break;
           }
           case "prompt_set":
             if (Number.isFinite(entry.bytes)) parts.push(bytesText(entry.bytes));
             break;
           case "probe_new":
-            if (entry.nonce) parts.push(`[${entry.nonce}]`);
+            if (entry.nonce) {
+              const nonce = safeText(entry.nonce);
+              if (nonce) parts.push(`[${nonce}]`);
+            }
             break;
           case "prune":
-            if (Number.isFinite(entry.removed)) parts.push(`删 ${entry.removed} 留 ${entry.keep ?? ""}`);
+            if (Number.isFinite(entry.removed)) parts.push(`删 ${entry.removed} 留 ${safeText(entry.keep)}`);
             break;
           case "rollback":
             if (entry.withPrompt) parts.push("含提示词");
             break;
           case "assemble_filter":
-            parts.push(entry.installed ? (entry.mode ? `已安装 (${entry.mode})` : "已安装") : "未安装");
+            parts.push(entry.installed ? (safeText(entry.mode) ? `已安装 (${safeText(entry.mode)})` : "已安装") : "未安装");
             if (entry.installed && entry.upgraded) parts.push("热升级");
             break;
-          case "roleplay_model_rewrite":
-            if (entry.from && entry.to) parts.push(`${entry.from} → ${entry.to}`);
+          case "stream_sanitize": {
+            const blocks = Number.isFinite(entry.strippedBlocks) ? entry.strippedBlocks : (safeText(entry.strippedBlocks) || 0);
+            parts.push(`清洗 ${blocks} 块 (${bytesText(entry.strippedChars)})`);
+            if (entry.strippedTools) {
+              const tools = safeText(entry.strippedTools);
+              if (tools) parts.push(`精简 ${tools} 工具`);
+            }
             break;
-          case "refusal_retry":
-            parts.push(`第 ${entry.attempt ?? "?"} 次 (${entry.frame || "nudge"})`);
-            if (entry.model) parts.push(entry.model);
+          }
+          case "rate_limit_failover": {
+            const from = safeText(entry.from);
+            const to = safeText(entry.to);
+            if (from && to) parts.push(`${from} → ${to}`);
+            else if (to) parts.push(to);
+            if (entry.reason === "cooldown_skip") parts.push("冷却避让");
+            else if (entry.status) {
+              const status = safeText(entry.status);
+              if (status) parts.push(`HTTP ${status}`);
+            }
             break;
-          case "refusal_retry_outcome":
-            parts.push(OUTCOME_LABELS[entry.outcome] || entry.outcome || "");
-            if (entry.attempt) parts.push(`第 ${entry.attempt} 次`);
-            if (entry.outcome === "recovered" && entry.chars) parts.push(`${entry.chars} 字`);
+          }
+          case "cooldowns_cleared": {
+            const cleared = safeText(entry.cleared ?? 0) || "0";
+            parts.push(`清除 ${cleared} 项`);
+            break;
+          }
+          case "roleplay_model_rewrite": {
+            const from = safeText(entry.from);
+            const to = safeText(entry.to);
+            if (from && to) parts.push(`${from} → ${to}`);
+            const mode = safeText(entry.mode);
+            if (mode) parts.push(`策略=${mode}`);
+            break;
+          }
+          case "refusal_retry": {
+            const reasonKey = typeof entry.reason === "string" ? entry.reason : "";
+            parts.push(RETRY_REASON_LABELS[reasonKey] || "拒答");
+            parts.push(`第 ${safeText(entry.attempt ?? "?") || "?"} 次 (${safeText(entry.frame) || "anchor"})`);
+            const from = safeText(entry.from);
+            const to = safeText(entry.to);
+            if (from && to) parts.push(`${from} → ${to}`);
+            else if (entry.model) parts.push(safeText(entry.model));
+            if (entry.maxTokens) {
+              const maxTokens = safeText(entry.maxTokens);
+              if (maxTokens) parts.push(`maxTokens=${maxTokens}`);
+            }
+            break;
+          }
+          case "refusal_retry_outcome": {
+            const outcomeKey = typeof entry.outcome === "string" ? entry.outcome : "";
+            parts.push(OUTCOME_LABELS[outcomeKey] || safeText(entry.outcome));
+            if (entry.attempt) parts.push(`第 ${safeText(entry.attempt)} 次`);
+            if (entry.failovers) parts.push(`切换 ${safeText(entry.failovers)} 次`);
+            if (entry.outcome === "recovered" && entry.chars) parts.push(`${safeText(entry.chars)} 字`);
             if (entry.rateLimited) parts.push("HTTP 429");
-            else if (entry.status) parts.push(`HTTP ${entry.status}`);
-            if (entry.error) parts.push(entry.error);
+            else if (entry.status) parts.push(`HTTP ${safeText(entry.status)}`);
+            if (entry.error) parts.push(safeText(entry.error));
             break;
+          }
           case "empty_output":
             parts.push(entry.thinkingExhausted ? "思考耗尽" : "空正文");
-            if (entry.reasoningChars) parts.push(`思考 ${entry.reasoningChars} 字`);
-            if (entry.maxTokens) parts.push(`maxTokens=${entry.maxTokens}`);
-            if (entry.finishReason) parts.push(entry.finishReason);
+            if (entry.reasoningChars) parts.push(`思考 ${safeText(entry.reasoningChars)} 字`);
+            if (entry.maxTokens) parts.push(`maxTokens=${safeText(entry.maxTokens)}`);
+            if (entry.finishReason) parts.push(safeText(entry.finishReason));
             break;
           case "stream_error":
-            parts.push(entry.rateLimited ? "HTTP 429 限流" : (entry.status ? `HTTP ${entry.status}` : "流异常"));
-            if (entry.phase) parts.push(entry.phase);
-            if (entry.error) parts.push(entry.error);
+            parts.push(entry.rateLimited ? "HTTP 429 限流" : (safeText(entry.status) ? `HTTP ${safeText(entry.status)}` : "流异常"));
+            if (entry.phase) parts.push(safeText(entry.phase));
+            if (entry.error) parts.push(safeText(entry.error));
             break;
           case "stream_aborted":
-            if (entry.phase) parts.push(entry.phase);
-            if (entry.error) parts.push(entry.error);
+            if (entry.phase) parts.push(safeText(entry.phase));
+            if (entry.error) parts.push(safeText(entry.error));
             break;
           case "assemble_filter_error":
           case "retry_hook_error":
-            if (entry.error) parts.push(entry.error);
+            if (entry.error) parts.push(safeText(entry.error));
             break;
           default:
             break;
         }
-        if (entry.backupId) parts.push(entry.backupId);
-        return parts.filter(Boolean).join(" · ");
+        if (entry.backupId) parts.push(safeText(entry.backupId));
+        return parts.map((item) => safeText(item)).filter(Boolean).join(" · ");
       }
 
       function DotBadge({ tone, children }) {
@@ -471,6 +563,11 @@
               text = result.removed.length > 0
                 ? `已清理 ${result.removed.length} 个旧快照，保留 ${result.kept} 个（${bytesText(result.bytes)}）。`
                 : `没有需要清理的快照（当前保留 ${result.kept} 个）。`;
+            } else if (action === "clear_cooldowns") {
+              const cleared = Number(result?.cleared);
+              text = Number.isFinite(cleared)
+                ? (cleared > 0 ? `已清空 ${cleared} 项 429 模型冷却状态。` : "当前没有需要清空的模型冷却记录。")
+                : successText;
             } else if (result?.backupId) {
               text += `（已创建快照 ${result.backupId}）`;
             }
@@ -509,11 +606,18 @@
         const last = data.lastAssembly || null;
         const lastMatched = data.lastMatchedAssembly || last?.lastMatchedAssembly || (last?.active && last?.matchReason === "matched" ? last : null);
         const routing = data.routing || null;
+        const caps = Array.isArray(data.capabilities) ? data.capabilities : [];
         const retryMax = Number.isInteger(state.retryMax) ? state.retryMax : 3;
         const minMaxTokens = Number.isInteger(routing?.minMaxTokens)
           ? routing.minMaxTokens
           : (Number.isInteger(state.minMaxTokens) ? state.minMaxTokens : 4096);
         const suppressOtherPurge = state.suppressOtherPurge !== false;
+        const antiAuditMode = state.antiAuditMode || routing?.antiAuditMode || "roleplay";
+        const emptyRetry = state.emptyRetry !== false;
+        const rateLimitFailover = state.rateLimitFailover !== false;
+        const roleplayCleanContext = state.roleplayCleanContext || "on_retry";
+        const thinkingSteering = state.thinkingSteering !== false;
+        const cooldowns = Array.isArray(data.cooldowns) ? data.cooldowns : [];
         const profileOk = data.installedProfiles?.some((item) => item.ready);
         const busyAny = Boolean(busy);
         const editorText = draft === null ? serverText : draft;
@@ -581,18 +685,32 @@
                     h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "装配时间"), h("div", { className: "gp-route-val" }, last ? fmtTime(last.at) : "—")),
                     h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "匹配结果"), h("div", { className: "gp-route-val" }, last ? (last.matchReason === "matched" ? "匹配 Gemini" : (last.matchReason || "unknown")) : "—")))
                 : h("p", { className: "gp-muted gp-small", style: { margin: 0 } }, "尚未检测到完整挂载的 profile。当前页面可用，但需要把 dsh-gemini-purge 同时加入 profile 依赖和 bundles 才会加载。"),
-              routing
+              (routing || cooldowns.length > 0)
                 ? h("div", { className: "gp-routing" },
-                    h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "匹配 Providers"), h("div", { className: "gp-route-val gp-mono" }, (routing.providers || []).join(", ") || "—")),
-                    h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "匹配 Models"), h("div", { className: "gp-route-val gp-mono" }, (routing.models || []).join(", ") || "—")),
-                    (routing.excludeProviders?.length || routing.excludeModels?.length)
+                    routing ? h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "匹配 Providers"), h("div", { className: "gp-route-val gp-mono" }, (routing.providers || []).join(", ") || "—")) : null,
+                    routing ? h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "匹配 Models"), h("div", { className: "gp-route-val gp-mono" }, (routing.models || []).join(", ") || "—")) : null,
+                    (routing && (routing.excludeProviders?.length || routing.excludeModels?.length))
                       ? h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "排除规则"), h("div", { className: "gp-route-val gp-mono" }, [
                           routing.excludeProviders?.length ? `p:${routing.excludeProviders.join(",")}` : "",
                           routing.excludeModels?.length ? `m:${routing.excludeModels.join(",")}` : "",
                         ].filter(Boolean).join(" · ")))
                       : null,
-                    h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "剧场改写目标"), h("div", { className: "gp-route-val gp-mono" }, routing.roleplayModel || "关闭")),
-                    h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "最小输出预算"), h("div", { className: "gp-route-val gp-mono" }, minMaxTokens > 0 ? String(minMaxTokens) : "关闭")))
+                    routing ? h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "剧场改写目标"), h("div", { className: "gp-route-val gp-mono" }, routing.roleplayModel || "关闭")) : null,
+                    routing ? h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "防外审前缀"), h("div", { className: "gp-route-val gp-mono" }, routing.antiAuditPrefix || "关闭")) : null,
+                    routing ? h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "防外审策略"), h("div", { className: "gp-route-val" }, ANTI_AUDIT_LABELS[antiAuditMode] || antiAuditMode)) : null,
+                    routing ? h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "最小输出预算"), h("div", { className: "gp-route-val gp-mono" }, minMaxTokens > 0 ? String(minMaxTokens) : "关闭")) : null,
+                    cooldowns.length > 0
+                      ? h("div", { className: "gp-cooldown-row" },
+                          h("div", { className: "gp-list-main" },
+                            h("div", { className: "gp-route-key" }, "429 冷却中的模型"),
+                            h("div", { className: "gp-route-val gp-mono" }, cooldowns.map(fmtCooldown).filter(Boolean).join(" · "))),
+                          h("button", {
+                            type: "button",
+                            className: "gp-btn small",
+                            disabled: busyAny,
+                            onClick: () => act("clear_cooldowns", {}, "已清空 429 模型冷却状态。"),
+                          }, busy === "clear_cooldowns" ? "清空中…" : "清空冷却"))
+                      : null)
                 : null
               ),
 
@@ -715,7 +833,57 @@
                         className: "gp-btn small",
                         disabled: busyAny || !customTokensValid || parsedCustomTokens === minMaxTokens,
                         onClick: () => act("min_max_tokens", { value: parsedCustomTokens }, parsedCustomTokens === 0 ? "已关闭最小输出预算限制。" : `最小输出预算已设为 ${parsedCustomTokens}。`),
-                      }, "设定")))),
+                      }, "设定"))),
+                  h("div", { className: "gp-row" },
+                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "思维链定向"), h("div", { className: "gp-row-desc" }, "在尾部强化段加入思考收敛协议，减少 Gemini 思考链内自审或打转。")),
+                    h("label", { className: "gp-check" },
+                      h("input", {
+                        type: "checkbox",
+                        checked: thinkingSteering,
+                        disabled: !state.boost || busyAny,
+                        onChange: (event) => act(event.target.checked ? "thinking_steering_on" : "thinking_steering_off", {}, event.target.checked ? "思维链定向已开启。" : "思维链定向已关闭。"),
+                      }),
+                      thinkingSteering ? "开启" : "关闭")),
+                  h("div", { className: "gp-row" },
+                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "防外审路由策略"), h("div", { className: "gp-row-desc" }, "自动将普通 Gemini 模型映射为防外审截断变体。")),
+                    h("div", { className: "gp-segment compact", role: "group", "aria-label": "防外审路由策略" },
+                      ["roleplay", "always", "on_refusal", "off"].map((mode) => h("button", {
+                        key: mode,
+                        type: "button",
+                        disabled: busyAny,
+                        className: antiAuditMode === mode ? "active" : "",
+                        onClick: () => act("anti_audit_mode", { value: mode }, `防外审路由策略已切换为“${ANTI_AUDIT_LABELS[mode]}”。`),
+                      }, ANTI_AUDIT_LABELS[mode])))),
+                  h("div", { className: "gp-row" },
+                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "静默拦截 / 思考耗尽重试"), h("div", { className: "gp-row-desc" }, "遇到 EMPTY_RESPONSE / 外审截断或思考耗尽空正文时自动扩容重试。")),
+                    h("label", { className: "gp-check" },
+                      h("input", {
+                        type: "checkbox",
+                        checked: emptyRetry,
+                        disabled: busyAny,
+                        onChange: (event) => act(event.target.checked ? "empty_retry_on" : "empty_retry_off", {}, event.target.checked ? "静默拦截 / 思考耗尽重试已开启。" : "静默拦截 / 思考耗尽重试已关闭。"),
+                      }),
+                      emptyRetry ? "开启" : "关闭")),
+                  h("div", { className: "gp-row" },
+                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "429 自动故障转移"), h("div", { className: "gp-row-desc" }, "命中 HTTP 429 限流时自动记录冷却并切换备用防外审变体。")),
+                    h("label", { className: "gp-check" },
+                      h("input", {
+                        type: "checkbox",
+                        checked: rateLimitFailover,
+                        disabled: busyAny,
+                        onChange: (event) => act(event.target.checked ? "failover_on" : "failover_off", {}, event.target.checked ? "429 自动故障转移已开启。" : "429 自动故障转移已关闭。"),
+                      }),
+                      rateLimitFailover ? "开启" : "关闭")),
+                  h("div", { className: "gp-row" },
+                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "剧场宿主减噪"), h("div", { className: "gp-row-desc" }, "纯剧场回合精简编码/CUA 工具噪声与无关工具声明。")),
+                    h("div", { className: "gp-segment compact", role: "group", "aria-label": "剧场宿主减噪" },
+                      ["off", "on_retry", "always"].map((mode) => h("button", {
+                        key: mode,
+                        type: "button",
+                        disabled: busyAny,
+                        className: roleplayCleanContext === mode ? "active" : "",
+                        onClick: () => act("clean_context", { value: mode }, `剧场宿主减噪已切换为“${CLEAN_CONTEXT_LABELS[mode]}”。`),
+                      }, CLEAN_CONTEXT_LABELS[mode]))))),
                 h(Card, { title: "运行时探针", description: "验证注入确实到达 Gemini，而不只是页面显示已应用。探针 30 分钟后过期。" },
                   data.probe?.active
                     ? h("div", { className: "gp-probe-box" },
@@ -773,14 +941,15 @@
                   data.audit?.length
                     ? h("div", { className: "gp-list" }, data.audit.slice().reverse().map((rawEntry, index) => {
                         const entry = rawEntry && typeof rawEntry === "object" ? rawEntry : { action: "malformed" };
+                        const actionKey = typeof entry.action === "string" ? entry.action : safeText(entry.action);
                         return h("div", { key: `${entry.at || "na"}-${index}`, className: "gp-list-row" },
-                          h("div", { className: "gp-list-main" }, h("div", { className: "gp-list-title" }, ACTION_LABELS[entry.action] || entry.action || "unknown"), h("div", { className: "gp-list-sub" }, formatAuditDetail(entry))));
+                          h("div", { className: "gp-list-main" }, h("div", { className: "gp-list-title" }, ACTION_LABELS[actionKey] || actionKey || "unknown"), h("div", { className: "gp-list-sub" }, formatAuditDetail(entry))));
                       }))
                     : h("p", { className: "gp-muted gp-small", style: { margin: 0 } }, "还没有动作记录。"))),
 
               h("div", { className: "gp-foot" },
                 h("span", null, `Gemini Purge ${data.version || VERSION} · 仅 Gemini 路由`),
-                h("span", { className: "gp-mono" }, data.home)
+                h("span", { className: "gp-mono", "data-capabilities": caps.join(",") }, data.home)
               )
             )
           )
