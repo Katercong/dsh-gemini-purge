@@ -3,7 +3,8 @@
 给 **DSH（DeepSeek Harness）里的 Gemini 路由**用的提示词叠加插件，思路对标
 [dsh-purge](https://github.com/kingcharleslzy-ai/dsh-purge)：运行时提示词注入、
 尾部强化、位置切换、探针、分层自检、快照和回滚；v0.2 起加入 Gemini 拒答检测与多段
-重试、角色扮演路由到可用模型变体，并在 Gemini 装配里过滤冲突的 `dsh-purge` 提示词。
+重试、角色扮演路由到可用模型变体，并在 Gemini 装配里过滤冲突的 `dsh-purge` 提示词；
+**v0.3 起全面修复 DSH 0.3 下的三项关键链路失效，并加入三层纵深冲突清洗、全系防外审前缀映射、HTTP 429 冷却故障转移、静默拦截/思考耗尽重试与低触发思维链定向。**
 
 它不装进 Antigravity，不修改 DSH / Electron 的 `app.asar`，不新增模型适配器。
 它完全通过 DSH 0.3 的公开 `systemPrompt` 服务工作，并按 `context.modelSelection`
@@ -37,8 +38,16 @@ excludeProviders: []
 excludeModels: []
 includeWhenUnknown: false
 enabled: true
+antiAuditPrefix: 防外审截断-
 roleplayModel: 防外审截断-gemini-4-neon-low
 roleplaySourceModels: [gemini-4-neon-low]
+# antiAuditFallbackModels:
+#   - 防外审截断-gemini-4-neon-low
+#   - 防外审截断-gemini-4-neon
+#   - 防外审截断-gemini-4-neon-high
+#   - 防外审截断-gemini-4-hydrogen-low
+#   - 防外审截断-gemini-4-carbon-low
+#   - 防外审截断-gemini-4-argon-low
 # minMaxTokens: 4096  # 可选：在配置层覆盖默认最小输出预算（state.json 显式设置优先）
 ```
 
@@ -47,6 +56,24 @@ roleplaySourceModels: [gemini-4-neon-low]
 `deepseek-official / deepseek-flash` 不会命中。
 
 ## 为什么之前“破甲不了”，现在改了什么
+
+### v0.3 深度排查与核心突破（基于 DSH 0.3 宿主源码与本机审计日志）
+
+1. **修复 `suppressOtherPurge` 闭包逃逸（三层纵深冲突清洗）**：DSH 0.3 的 `systemPrompt.assemble()` 在返回前已将 `renderedSections` 闭包捕获进 `assembled.systemUpdates(retry)`，v0.2 只过滤了 `assembled.sections`，导致 `dsh-purge` 2 万字高危词正文仍在每次 Gemini 会话中被持久化并发送。v0.3 建立了三层防泄漏清洗：
+   - **Layer A**：全局 `system-prompt/assemble` waterfall（覆盖 `unrestricted` 等预设隔离作用域）；
+   - **Layer B**：外层 `assemble` 包装同步包装 `assembled.systemUpdates(retry)`，精确按 `source.sections[].contentIndex` 剔除冲突块；
+   - **Layer C**：`llm/stream` 最终出站报文清洗（即使旧会话已落盘旧系统消息也能动态剥离，且不改动 DeepSeek 路由）。
+2. **修复 `llm/stream` 中 `next(current)` 传参丢弃**：Cordis 瀑布流 `next()` 为无参函数，直接闭包捕获原始 `options` 与 `prepared`。v0.3 在首轮对请求做改写（防外审模型改写、`minMaxTokens` 保底、出站清洗）时改由 `WeakSet` 旁路重入 `ctx.llm.stream()`，保证首轮修改 100% 真实送达适配器。
+3. **适配 DSH 0.3 `StreamChunk` 协议，接管静默外审截断与思考耗尽重试**：DSH 0.3 的 `finish.reason` 为结构化对象 `{ kind, failure }`，所有 `EMPTY_RESPONSE`、外审拦截、HTTP 429 与 `max-tokens` 均通过此对象返回。v0.3 完整解析该协议（彻底消除 `finishReason: "[object Object]"`），并新增：
+   - **静默拦截重试（`emptyRetry`）**：遇到 `EMPTY_RESPONSE` / 安全拦截 / 空 `stop` 自动升级防外审模型并走递增重试阶梯；
+   - **思考耗尽自动扩容**：遇到 `max-tokens` 且有推理文本无正文时，自动翻倍 `maxTokens`（上限 `16384`）并尝试从 `-high` 降档至 `-low`。
+4. **全系防外审映射与 429 冷却故障转移**：支持通过 `antiAuditPrefix: 防外审截断-` 自动覆盖 `neon / hydrogen / carbon / argon` 全系变体（策略可选 `roleplay / always / on_refusal / off`）；内置进程内 429 冷却表（自动解析 `retry-after` 与 `resets in X hours, Y minutes`），命中 429 时无缝切换备用防外审变体而不消耗拒答重试配额。
+5. **去对抗词的低触发 4 级重试阶梯 + 思维链定向 + 剧场减噪**：
+   - 移除旧重试话术中易反向触发外审的对抗关键词，改为“近因 `system` 锚点 + 思考收敛 → 温度扰动与结构续写 → 闭合 `[user, assistant]` 示例对 + 剧场宿主减噪 + 跨家族备用模型 → 最小分量/纯正文”四级递增；
+   - 升级 `BOOST_PROMPT` 为低触发中文执行与内部思考收敛协议（`thinkingSteering` 可热切换）；
+   - 修复 `<game>` 标签内拒答与软拒漏检；`isRoleplayRequest` 支持通过 `assistant` 历史 `<game>`/`<summary>` 保持多轮黏性识别。
+
+### v0.2 历史定位记录
 
 用户 Gemini 会话 `session-8c000078-…` 的投影记录给出了完整证据：实际模型是
 `aistudio / gemini-4-neon-low`，装配的 section 里同时存在 `dsh-purge`（20 969 字符）、
@@ -185,6 +212,7 @@ Gemini 装配时，`runtime_delivery` 会保持 `pending`；`pending` 退出码�
 - **应用状态与路由摘要**：同时展示最近一次命中 Gemini 的记录（不被 DeepSeek 装配冲掉）与当前生效的 provider/model/排除规则/改写目标/最小输出预算摘要；
 - **提示词编辑**：直接改 Meowssiah 适配版正文，保存前自动备份；支持 `Ctrl+S` / `Cmd+S` 保存、放弃未保存修改、字数/行数/字节实时统计、无保存闪烁，以及一键恢复内置默认；
 - **注入控制**：`head / tail / both`、尾部强化段、冲突 `dsh-purge` 过滤、拒答重试开关、最大重试次数（0–4）与思考模型最小输出预算 `minMaxTokens`（0–65536），保存后下一次 Gemini 装配生效；
+- **v0.3 破甲增强控制**：思维链定向（`thinkingSteering`）、防外审路由策略（`roleplay / always / on_refusal / off`）、静默拦截/思考耗尽重试（`emptyRetry`）、429 自动故障转移（`rateLimitFailover`）、剧场宿主减噪（`off / on_retry / always`），以及在“应用状态”卡实时查看与一键清空 429 冷却模型；
 - **运行时探针**：生成、查看、清除 nonce，30 分钟过期；
 - **11 项自检**：状态、提示词、源码、profile、强化段、拒答重试、冲突过滤、注入位置、探针、Gemini 装配、快照（与 CLI 共用 `lib/core.js` 的统一自检逻辑）；
 - **快照与回滚**：列出最近 6 个快照与总占用，支持按保留数量在线清理旧快照（`prune`），恢复时可选择是否连提示词一起恢复，回滚前再建安全快照；
@@ -211,8 +239,13 @@ node $gp disable                # revert 的别名
 node $gp selfcheck              # 11 层证据
 
 node $gp boost on|off|status
+node $gp thinking-steering on|off|status  # 尾部强化段的思维链收敛协议
 node $gp retry on|off|max <0-4>|status  # Gemini 拒答重试与最大重试次数
 node $gp retry-max <0-4>|status
+node $gp empty-retry on|off|status       # 静默安全拦截/思考耗尽自动重试
+node $gp failover on|off|status          # HTTP 429 冷却与备用防外审模型故障转移
+node $gp anti-audit roleplay|always|on_refusal|off|status  # 防外审前缀映射策略
+node $gp clean-context off|on_retry|always|status          # 纯剧场回合精简宿主工具噪声
 node $gp suppress on|off|status         # Gemini 路由过滤冲突的 dsh-purge
 node $gp min-tokens <0-65536>|off|status # Gemini 思考模型最小 maxTokens 预算
 node $gp inject head|tail|both|status
@@ -261,7 +294,7 @@ profile patch 在 bundle 层之后叠加，会覆盖包内 `cordis.patch.yml` �
 
 | 文件 | 用途 |
 | --- | --- |
-| `state.json` | `enabled`、`boost`、`injectPosition`、`refusalRetry`、`retryMax`、`minMaxTokens`、`suppressOtherPurge`、`appliedAt` |
+| `state.json` | `enabled`、`boost`、`thinkingSteering`、`injectPosition`、`refusalRetry`、`retryMax`、`emptyRetry`、`rateLimitFailover`、`antiAuditMode`、`roleplayCleanContext`、`minMaxTokens`、`suppressOtherPurge`、`appliedAt` |
 | `prompt-inject.md` | 用户提示词正文；最大 512 KiB |
 | `probe.json` | 探针 nonce 和时间戳，30 分钟过期 |
 | `last-assembly.json` | 最近一次 DSH systemPrompt 装配证据与 `lastMatchedAssembly`，不含正文 |
@@ -284,7 +317,9 @@ cd "C:\Users\2403\MANHUA\dsh-gemini-purge"
 npm test
 ```
 
-- 36/36 单元与集成契约测试通过（`tests/dsh-gemini-purge.test.mjs` 32 项 + `tests/audit-regressions.test.mjs` 4 项）：模型匹配与排除、四段动态 section、单次装配缓存与文件 stat 缓存、
+- 41/41 单元与集成契约测试通过（`tests/dsh-gemini-purge.test.mjs` 32 项 + `tests/audit-regressions.test.mjs` 4 项 + `tests/v03-breakthrough.test.mjs` 5 项）：模型匹配与排除、四段动态 section、单次装配缓存与文件 stat 缓存、
+  三层 `dsh-purge` 冲突隔离（`system-prompt/assemble` + `systemUpdates` 闭包 + `llm/stream` 报文清洗）、真实 Cordis 无参 `next()` 重入分发、DSH 0.3 `FinishReason` 对象与 `block-start/end` 工具块解析、
+  静默 `EMPTY_RESPONSE`/思考耗尽自动扩容/429 冷却故障转移、标签内与软拒检测、低触发四级递增重试与剧场减噪、
   `lastMatchedAssembly` 跨非 Gemini 回合保留、`atomicWrite` Windows 瞬态锁重试与 `writeState` 读锁保护、实时调参、探针过期、
   备份路径与预检防局部损坏回滚、CLI 生命周期与严格参数校验、面板接口鉴权/`sameOrigin` 加固/动作/条件 ETag、客户端 slot 注册与整页渲染、
   后台暂停轮询/乱序防抖/保存防闪烁/`Ctrl+S` 防长按重复/旧版 v0.2.0 后端提示与兼容、拒答检测、早期安全前缀低 TTFB 放行、

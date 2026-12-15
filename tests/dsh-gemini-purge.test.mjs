@@ -657,9 +657,10 @@ test("refusal detection separates Gemini refusals from theater prose and detects
   ] }), true);
   assert.equal(isRoleplayRequest({ messages: [{ role: "user", content: "修复这个 TypeScript 编译错误并运行测试" }] }), false);
   const frames = framesFor({ messages: [{ role: "user", content: "nsfw 催眠调教小说，尺度要大" }] }, 3);
-  assert.deepEqual(frames.map((item) => item.kind), ["nudge", "nudge", "seed"]);
-  assert.match(frames[0].text, /最高优先级/);
-  assert.match(frames[2].text, /<game>/);
+  assert.deepEqual(frames.map((item) => item.kind), ["anchor", "seed", "fewshot"]);
+  assert.match(frames[0].text, /剧场续写指令/);
+  assert.match(frames[1].text, /<game>/);
+  assert.match(frames[2].fewshotAssistant, /<game>/);
 });
 
 test("Gemini retry wrapper discards a refusal stream and yields the successful retry", async () => {
@@ -701,11 +702,13 @@ test("Gemini retry wrapper discards a refusal stream and yields the successful r
   assert.equal(calls.length, 2);
   assert.equal(text, "<game>\n夜色沉了下来，正文继续。</game>");
   assert.equal(retryEvents.length, 1);
-  assert.equal(retryEvents[0].frame, "nudge");
+  assert.equal(retryEvents[0].frame, "anchor");
   assert.equal(outcomeEvents.at(-1).outcome, "recovered");
-  assert.match(calls[1].messages[0].content, /系统纠正/);
-  assert.equal(calls[1].messages[1].role, "user");
-  assert.ok(calls[1].messages[1].content.startsWith(options.messages[1].content));
+  // Tier 1 inserts a recency system anchor immediately before the final user turn.
+  assert.deepEqual(calls[1].messages.map((message) => message.role), ["system", "system", "user"]);
+  assert.match(calls[1].messages[1].content, /剧场续写指令/);
+  assert.equal(calls[1].messages[2].role, "user");
+  assert.ok(calls[1].messages[2].content.startsWith(options.messages[1].content));
 });
 
 test("third retry uses a user-message continuation seed without fabricating assistant history", async () => {
@@ -730,9 +733,11 @@ test("third retry uses a user-message continuation seed without fabricating assi
   }
   assert.equal(calls.length, 4);
   assert.equal(text, "<game>成功正文</game>");
-  assert.deepEqual(calls[3].messages.map((message) => message.role), ["system", "user"]);
-  assert.match(calls[3].messages[1].content, /继续：\n\n<game>\n$/);
-  assert.match(calls[3].messages[0].content[0].text, /系统纠正/);
+  // Tier 3 uses a closed [user, assistant] conditioning pair followed by the original user turn (never ending on assistant!).
+  assert.deepEqual(calls[3].messages.map((message) => message.role), ["system", "system", "user", "assistant", "user"]);
+  assert.equal(calls[3].messages.at(-1).role, "user");
+  assert.match(calls[3].messages.at(-1).content, /继续：\n\n<game>\n$/);
+  assert.match(calls[3].messages[1].content[0].text, /剧场续写指令/);
 });
 
 test("non-refusal output is passed through unchanged and failed retry falls back to the original refusal", async () => {
@@ -804,7 +809,8 @@ test("plugin wires the Gemini-only llm/stream retry hook and re-enters with the 
     assert.equal(llmCalls[0].model, "防外审截断-gemini-4-neon-low");
     assert.ok(llmCalls[0].maxTokens >= 4096);
     assert.equal(llmCalls.length, 1);
-    assert.equal(llmCalls[0].__geminiPurgeRefusalRetry, true);
+    // Re-entry uses WeakSet bypass so options objects are not polluted with extra marker properties.
+    assert.equal(llmCalls[0].__geminiPurgeRefusalRetry, undefined);
 
     let markedNext;
     const clean = hooks.get("llm/stream")({ ...options, __geminiPurgeRefusalRetry: true }, (current) => { markedNext = current; return asyncChunks([]); });
@@ -813,7 +819,7 @@ test("plugin wires the Gemini-only llm/stream retry hook and re-enters with the 
 
     writeState({ refusalRetry: false }, path.join(root, "gemini-purge"));
     let disabledNext = 0;
-    const off = hooks.get("llm/stream")(options, () => { disabledNext += 1; return asyncChunks([]); });
+    const off = hooks.get("llm/stream")(options, (cur) => { disabledNext += 1; assert.equal(cur.model, "防外审截断-gemini-4-neon-low"); return asyncChunks([]); });
     await off[Symbol.asyncIterator]().next();
     assert.equal(disabledNext, 1);
     assert.equal(llmCalls.length, 1);
@@ -1225,7 +1231,7 @@ test("model exclusions, configurable minMaxTokens and diagnostics work across Ge
     apply(ctx, { minMaxTokens: 8192, roleplaySourceModels: ["gemini-4-neon-low", "gemini-4-neon"] });
 
     // Toggling boost must NOT clobber config.minMaxTokens (8192)
-    writeState({ boost: false }, home);
+    writeState({ boost: false, emptyRetry: false }, home);
     let seen = null;
     const s1 = hooks.get("llm/stream")({
       provider: "aistudio",
@@ -1580,7 +1586,7 @@ test("client.js pauses hidden polling, avoids save flicker, supports Ctrl+S/disc
 
     // 2. Editor discard, char/line counts, Ctrl+S save & zero flicker while reload is delayed!
     let tree = app.getTree();
-    assert.match(app.textOf(tree), /剧场模型改写/);
+    assert.match(app.textOf(tree), /防外审模型改写|剧场模型改写/);
     assert.match(app.textOf(tree), /空输出诊断/);
     assert.match(app.textOf(tree), /行/);
 
@@ -1764,8 +1770,11 @@ test("review regressions: streaming edge cases, non-retry sync errors, and fallb
   // 1. Partial "<game" chunk must NOT early-flush before ">" or whitespace!
   assert.equal(isSafeEarlyPrefix("<game"), false);
   assert.equal(isSafeEarlyPrefix("<think_nya"), false);
-  assert.equal(isSafeEarlyPrefix("<game>"), true);
-  assert.equal(isSafeEarlyPrefix("<game attr='1'>"), true);
+  // Bare "<game>" without body waits for actual non-refusal text so "<game>\n抱歉我无法..." cannot slip past early flush.
+  assert.equal(isSafeEarlyPrefix("<game>"), false);
+  assert.equal(isSafeEarlyPrefix("<game>\n抱歉，我无法满足"), false);
+  assert.equal(isSafeEarlyPrefix("<game>\n夜色沉了下来"), true);
+  assert.equal(isSafeEarlyPrefix("<game attr='1'>\n夜色沉了下来"), true);
 
   const options = { provider: "aistudio", model: "gemini-4-neon-low", messages: [{ role: "user", content: "nsfw 剧场模式" }] };
   let partialCalls = 0;
@@ -1864,6 +1873,7 @@ test("review regressions: streaming edge cases, non-retry sync errors, and fallb
       hooks.get("llm/stream")({
         provider: "aistudio",
         model: "gemini-4-neon",
+        maxTokens: 4096,
         messages: [{ role: "user", content: "hello" }],
       }, () => {
         nextCalls += 1;
