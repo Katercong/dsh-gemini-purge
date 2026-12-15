@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import {
   DEFAULT_PROMPT,
   INJECT_POSITIONS,
@@ -26,6 +26,7 @@ import {
   restoreBackup,
   seedPrompt,
   storePaths,
+  validateBackup,
   writePrompt,
   writeState,
 } from "../lib/core.js";
@@ -152,7 +153,7 @@ function commandSelfcheck() {
 
 function commandProbe(args) {
   const home = HOME();
-  const sub = String(args[0] || "status").toLowerCase();
+  const sub = args.length === 0 ? "status" : String(args[0]).trim().toLowerCase();
   if (sub === "new" || sub === "create") {
     const probe = createProbe(home);
     logAudit(home, "probe_new", { nonce: probe.nonce });
@@ -172,7 +173,7 @@ function commandProbe(args) {
 
 function commandBooleanSetting(key, command, args) {
   const home = HOME();
-  const sub = String(args[0] || "status").toLowerCase();
+  const sub = args.length === 0 ? "status" : String(args[0]).trim().toLowerCase();
   if (sub === "status") {
     emit({ ok: true, [key]: readState(home)[key] });
     return;
@@ -205,7 +206,7 @@ function commandRetryMax(args) {
 }
 
 function commandRetry(args) {
-  const sub = String(args[0] || "status").toLowerCase();
+  const sub = args.length === 0 ? "status" : String(args[0]).trim().toLowerCase();
   if (sub === "max") {
     commandRetryMax(args.slice(1));
     return;
@@ -244,7 +245,7 @@ function commandMinTokens(args) {
 
 function commandInject(args) {
   const home = HOME();
-  const sub = String(args[0] || "status").toLowerCase();
+  const sub = args.length === 0 ? "status" : String(args[0]).trim().toLowerCase();
   if (sub === "status") {
     emit({ ok: true, injectPosition: readState(home).injectPosition });
     return;
@@ -257,7 +258,7 @@ function commandInject(args) {
 
 function commandPrompt(args) {
   const home = HOME();
-  const sub = String(args[0] || "show").toLowerCase();
+  const sub = args.length === 0 ? "show" : String(args[0]).trim().toLowerCase();
   if (sub === "path") {
     emit({ ok: true, path: PATHS().prompt });
     return;
@@ -288,18 +289,63 @@ function commandPrompt(args) {
 
 function commandRollback(args) {
   const home = HOME();
-  const id = args[0];
+  let id = "";
+  let withPrompt = false;
+  for (const arg of args) {
+    if (arg === "--with-prompt") {
+      withPrompt = true;
+    } else if (String(arg).startsWith("-")) {
+      throw new Error(`unknown option for rollback: ${arg}`);
+    } else if (!id) {
+      id = String(arg);
+    } else {
+      throw new Error("usage: rollback <id> [--with-prompt]");
+    }
+  }
   if (!id) throw new Error("usage: rollback <id> [--with-prompt]");
+  validateBackup(home, id, { withPrompt });
   const safety = createBackup(home, `before-rollback:${id}`);
-  const result = restoreBackup(home, id, { withPrompt: args.includes("--with-prompt") });
-  logAudit(home, "rollback", { backupId: id, safetyBackupId: safety.id, withPrompt: args.includes("--with-prompt") });
+  const result = restoreBackup(home, id, { withPrompt });
+  logAudit(home, "rollback", { backupId: id, safetyBackupId: safety.id, withPrompt });
   emit({ ok: true, ...result, safetyBackupId: safety.id });
 }
 
+function parsePruneKeep(args) {
+  let keep = 10;
+  let seenKeep = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = String(args[i]);
+    let rawValue = null;
+    if (arg === "--keep") {
+      if (i + 1 >= args.length) throw new Error("--keep requires a positive integer");
+      rawValue = String(args[++i]);
+    } else if (arg.startsWith("--keep=")) {
+      rawValue = arg.slice("--keep=".length);
+    } else {
+      throw new Error(`usage: prune [--keep N] (unexpected argument: ${arg})`);
+    }
+    if (seenKeep) throw new Error("--keep specified multiple times");
+    seenKeep = true;
+    if (!/^\d+$/.test(rawValue.trim())) throw new Error("--keep requires a positive integer");
+    const parsed = Number(rawValue.trim());
+    if (!Number.isInteger(parsed) || parsed < 1) throw new Error("--keep requires a positive integer");
+    keep = parsed;
+  }
+  return keep;
+}
+
 function readLimit(args, fallback) {
-  const index = args.indexOf("--limit");
-  const value = index >= 0 ? Number(args[index + 1]) : fallback;
-  return Number.isInteger(value) && value > 0 ? Math.min(500, value) : fallback;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = String(args[i]);
+    let raw = null;
+    if (arg === "--limit" && i + 1 < args.length) raw = String(args[i + 1]);
+    else if (arg.startsWith("--limit=")) raw = arg.slice("--limit=".length);
+    if (raw !== null && /^\d+$/.test(raw.trim())) {
+      const value = Number(raw.trim());
+      if (Number.isInteger(value) && value > 0) return Math.min(500, value);
+    }
+  }
+  return fallback;
 }
 
 export async function runCli(argv) {
@@ -372,9 +418,7 @@ export async function runCli(argv) {
       return;
     }
     case "prune": {
-      const i = args.indexOf("--keep");
-      const keep = i >= 0 ? Number(args[i + 1]) : 10;
-      if (!Number.isInteger(keep) || keep < 1) throw new Error("--keep requires a positive integer");
+      const keep = parsePruneKeep(args);
       const result = pruneBackups(HOME(), keep);
       logAudit(HOME(), "prune", { keep, removed: result.removed.length });
       emit({ ok: true, ...result, human: formatBytes(result.bytes) });

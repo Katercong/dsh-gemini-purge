@@ -284,12 +284,12 @@ cd "C:\Users\2403\MANHUA\dsh-gemini-purge"
 npm test
 ```
 
-- 32/32 单元与集成契约测试通过：模型匹配与排除、四段动态 section、单次装配缓存与文件 stat 缓存、
-  `lastMatchedAssembly` 跨非 Gemini 回合保留、`atomicWrite` Windows 瞬态锁重试、实时调参、探针过期、
-  备份回滚、CLI 生命周期与新增调参命令、面板接口鉴权/动作/条件 ETag、客户端 slot 注册与整页渲染、
-  后台暂停轮询/乱序防抖/保存防闪烁/`Ctrl+S`/旧版 v0.2.0 后端兼容、拒答检测、早期安全前缀低 TTFB 放行、
-  中途重试错误透传、`AbortSignal` 检查、空输出（思考耗尽）与 HTTP 429 诊断、可配置 `minMaxTokens`、
-  以及 `dsh-purge` 后加载/热重载/无 guard 回退包装与隔离 `DSH_HOME` 的 `selfcheck`。
+- 36/36 单元与集成契约测试通过（`tests/dsh-gemini-purge.test.mjs` 32 项 + `tests/audit-regressions.test.mjs` 4 项）：模型匹配与排除、四段动态 section、单次装配缓存与文件 stat 缓存、
+  `lastMatchedAssembly` 跨非 Gemini 回合保留、`atomicWrite` Windows 瞬态锁重试与 `writeState` 读锁保护、实时调参、探针过期、
+  备份路径与预检防局部损坏回滚、CLI 生命周期与严格参数校验、面板接口鉴权/`sameOrigin` 加固/动作/条件 ETag、客户端 slot 注册与整页渲染、
+  后台暂停轮询/乱序防抖/保存防闪烁/`Ctrl+S` 防长按重复/旧版 v0.2.0 后端提示与兼容、拒答检测、早期安全前缀低 TTFB 放行、
+  中途重试错误透传、`AbortSignal` 中断竞态、空输出（思考耗尽与 `finishReason` 区分）与嵌套 HTTP 429 诊断、可配置 `minMaxTokens`、
+  以及 `dsh-purge` 后加载/热重载/防递归与无 guard 回退包装、隔离 `DSH_HOME` 的 `selfcheck`。
 - 直连本机 `aistudio` 网关的实测：同一剧场请求在 `gemini-4-neon-low` 上拒答；只加
   新提示词时 `防外审截断-gemini-4-neon-low` 成功返回 3 475 字符并含 `<game>`；
   再叠加原 `dsh-purge` 的 2 万字符提示词又拒答。因此 v0.2 的 Gemini-only 过滤和模型

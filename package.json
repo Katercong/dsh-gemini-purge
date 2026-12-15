@@ -34,7 +34,7 @@
     "NOTICE.md"
   ],
   "scripts": {
-    "test": "node --test tests/dsh-gemini-purge.test.mjs",
+    "test": "node --test tests/dsh-gemini-purge.test.mjs tests/audit-regressions.test.mjs",
     "cli": "node bin/dsh-gemini-purge.js"
   },
   "engines": {

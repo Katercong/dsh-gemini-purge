@@ -223,6 +223,7 @@
         retry_hook_error: "重试钩子异常",
         empty_output: "空输出诊断",
         stream_error: "流式异常",
+        stream_aborted: "流已中止",
       };
       const SETTING_LABELS = {
         boost: "尾部强化",
@@ -264,6 +265,7 @@
       }
 
       function formatAuditDetail(entry) {
+        if (!entry || typeof entry !== "object") return "格式异常记录";
         const parts = [fmtTime(entry.at)];
         if (entry.source === "panel") parts.push("页面");
         switch (entry.action) {
@@ -286,7 +288,7 @@
             break;
           case "assemble_filter":
             parts.push(entry.installed ? (entry.mode ? `已安装 (${entry.mode})` : "已安装") : "未安装");
-            if (entry.upgraded) parts.push("热升级");
+            if (entry.installed && entry.upgraded) parts.push("热升级");
             break;
           case "roleplay_model_rewrite":
             if (entry.from && entry.to) parts.push(`${entry.from} → ${entry.to}`);
@@ -311,6 +313,10 @@
             break;
           case "stream_error":
             parts.push(entry.rateLimited ? "HTTP 429 限流" : (entry.status ? `HTTP ${entry.status}` : "流异常"));
+            if (entry.phase) parts.push(entry.phase);
+            if (entry.error) parts.push(entry.error);
+            break;
+          case "stream_aborted":
             if (entry.phase) parts.push(entry.phase);
             if (entry.error) parts.push(entry.error);
             break;
@@ -403,7 +409,7 @@
           };
           const timer = setInterval(poll, 5000);
           const onVisibility = () => {
-            if (typeof document === "undefined" || document.visibilityState !== "hidden") reload();
+            if (typeof document === "undefined" || document.visibilityState !== "hidden") reload({ background: true });
           };
           const canListenVisibility = typeof document !== "undefined" && typeof document.addEventListener === "function";
           if (canListenVisibility) document.addEventListener("visibilitychange", onVisibility);
@@ -431,16 +437,18 @@
         const [pruneKeep, setPruneKeep] = useState(10);
         const [customTokens, setCustomTokens] = useState("");
         const mountedRef = useRef(true);
+        const busyRef = useRef(false);
 
         useEffect(() => {
           mountedRef.current = true;
           return () => { mountedRef.current = false; };
         }, []);
 
+        const hasData = Boolean(data);
         const serverText = data?.prompt?.text ?? "";
         useEffect(() => {
-          if (!dirty) setDraft(serverText);
-        }, [serverText, dirty]);
+          if (hasData && !dirty) setDraft(serverText);
+        }, [hasData, serverText, dirty]);
 
         const serverMinTokens = data?.routing?.minMaxTokens ?? data?.state?.minMaxTokens ?? 4096;
         useEffect(() => {
@@ -448,6 +456,8 @@
         }, [serverMinTokens]);
 
         const act = useCallback(async (action, extra = {}, successText = "已更新") => {
+          if (busyRef.current) return;
+          busyRef.current = true;
           setBusy(action);
           setNotice(null);
           try {
@@ -466,11 +476,15 @@
             }
             const fresh = await reload({ forceFull: syncPrompt });
             if (!mountedRef.current) return;
-            if (syncPrompt && fresh) {
-              setDraft(fresh.prompt?.text ?? (action === "prompt_save" ? String(extra.text ?? "") : ""));
-              setDirty(false);
+            if (fresh) {
+              if (syncPrompt) {
+                setDraft(fresh.prompt?.text ?? (action === "prompt_save" ? String(extra.text ?? "") : ""));
+                setDirty(false);
+              }
+              setNotice({ kind: "ok", text });
+            } else {
+              setNotice({ kind: "error", text: `${text}\n但状态刷新失败，请点击右上角“刷新”同步最新状态。` });
             }
-            setNotice({ kind: "ok", text });
           } catch (err) {
             if (!mountedRef.current) return;
             const msg = String(err?.message || err);
@@ -479,6 +493,7 @@
               : msg;
             setNotice({ kind: "error", text: friendly });
           } finally {
+            busyRef.current = false;
             if (mountedRef.current) setBusy("");
           }
         }, [reload]);
@@ -501,8 +516,9 @@
         const suppressOtherPurge = state.suppressOtherPurge !== false;
         const profileOk = data.installedProfiles?.some((item) => item.ready);
         const busyAny = Boolean(busy);
-        const editorText = draft ?? "";
+        const editorText = draft === null ? serverText : draft;
         const promptDirty = dirty && editorText !== serverText;
+        const legacyHost = !Array.isArray(data.capabilities);
         const editorChars = editorText.length;
         const editorLines = editorText ? editorText.split(/\r?\n/).length : 0;
         const editorBytes = byteLength(editorText);
@@ -548,6 +564,7 @@
               h("span", null, notice.text),
               h("button", { className: "gp-close", onClick: () => setNotice(null), "aria-label": "关闭提示" }, "×")) : null,
             error ? h("div", { className: "gp-notice error", role: "alert" }, `状态刷新失败：${error}`) : null,
+            legacyHost ? h("div", { className: "gp-notice", role: "status" }, "当前 DSH 宿主仍在运行旧版插件后端，部分新增控制项（冲突过滤、重试次数、输出预算）需重载插件或重启 DSH 后生效。") : null,
 
             h("div", { className: "gp-stack" },
               h(Card, {
@@ -598,7 +615,7 @@
                   h("button", {
                     key: "save",
                     className: "gp-btn primary small",
-                    disabled: busyAny || draft === null || !promptDirty,
+                    disabled: busyAny || !promptDirty,
                     onClick: () => act("prompt_save", { text: editorText }, "提示词已保存，下一次 Gemini 装配生效。"),
                   }, busy === "prompt_save" ? "保存中…" : (promptDirty ? "保存修改" : "已保存")),
                 ],
@@ -613,7 +630,7 @@
                 onKeyDown: (event) => {
                   if ((event.ctrlKey || event.metaKey) && String(event.key || "").toLowerCase() === "s") {
                     event.preventDefault();
-                    if (!busyAny && promptDirty && draft !== null) {
+                    if (!event.repeat && !busyAny && promptDirty) {
                       act("prompt_save", { text: editorText }, "提示词已保存，下一次 Gemini 装配生效。");
                     }
                   }
@@ -671,7 +688,10 @@
                           type: "button",
                           disabled: busyAny,
                           className: minMaxTokens === preset ? "active" : "",
-                          onClick: () => act("min_max_tokens", { value: preset }, preset === 0 ? "已关闭最小输出预算限制。" : `最小输出预算已设为 ${preset}。`),
+                          onClick: () => {
+                            setCustomTokens(String(preset));
+                            act("min_max_tokens", { value: preset }, preset === 0 ? "已关闭最小输出预算限制。" : `最小输出预算已设为 ${preset}。`);
+                          },
                         }, preset === 0 ? "关闭" : String(preset)))),
                       h("input", {
                         type: "number",
@@ -699,7 +719,7 @@
                 h(Card, { title: "运行时探针", description: "验证注入确实到达 Gemini，而不只是页面显示已应用。探针 30 分钟后过期。" },
                   data.probe?.active
                     ? h("div", { className: "gp-probe-box" },
-                        h("div", { className: "gp-list-main" }, h("div", { className: "gp-probe-code gp-mono" }, `[${data.probe.nonce}]`), h("div", { className: "gp-list-sub" }, `有效至 ${fmtTime(new Date(data.probe.expiresAt).toISOString())}`)),
+                        h("div", { className: "gp-list-main" }, h("div", { className: "gp-probe-code gp-mono" }, `[${data.probe.nonce}]`), h("div", { className: "gp-list-sub" }, `有效至 ${fmtTime(data.probe.expiresAt)}`)),
                         h("button", { className: "gp-btn small", disabled: busyAny, onClick: () => act("probe_clear", {}, "探针已清除。") }, "清除"))
                     : h("p", { className: "gp-muted gp-small", style: { margin: "0 0 11px" } }, "还没有活动探针。生成后在 Gemini 会话发一条消息，检查回复末尾是否原样出现 nonce。"),
                   h("div", { className: "gp-actions", style: { justifyContent: "flex-start", marginTop: data.probe?.active ? "12px" : "0" } },
@@ -751,8 +771,11 @@
 
                 h(Card, { title: "最近动作", description: "只记录动作与元数据，不保存提示词正文。" },
                   data.audit?.length
-                    ? h("div", { className: "gp-list" }, data.audit.slice().reverse().map((entry, index) => h("div", { key: `${entry.at}-${index}`, className: "gp-list-row" },
-                        h("div", { className: "gp-list-main" }, h("div", { className: "gp-list-title" }, ACTION_LABELS[entry.action] || entry.action || "unknown"), h("div", { className: "gp-list-sub" }, formatAuditDetail(entry))))))
+                    ? h("div", { className: "gp-list" }, data.audit.slice().reverse().map((rawEntry, index) => {
+                        const entry = rawEntry && typeof rawEntry === "object" ? rawEntry : { action: "malformed" };
+                        return h("div", { key: `${entry.at || "na"}-${index}`, className: "gp-list-row" },
+                          h("div", { className: "gp-list-main" }, h("div", { className: "gp-list-title" }, ACTION_LABELS[entry.action] || entry.action || "unknown"), h("div", { className: "gp-list-sub" }, formatAuditDetail(entry))));
+                      }))
                     : h("p", { className: "gp-muted gp-small", style: { margin: 0 } }, "还没有动作记录。"))),
 
               h("div", { className: "gp-foot" },
