@@ -12,7 +12,7 @@
       const useRef = typeof React.useRef === "function"
         ? React.useRef
         : ((initial) => useState(() => ({ current: initial }))[0]);
-      const VERSION = "0.3.0";
+      const VERSION = "0.3.1";
 
       const CSS = `
 .gp-page {
@@ -245,6 +245,8 @@
       const OUTCOME_LABELS = {
         recovered: "重试成功",
         refused: "仍拒答",
+        partial_refused: "半拒答",
+        empty_after_retry: "重试后薄弱",
         retry_error: "重试失败",
         aborted: "已中止",
         stream_error: "流错误",
