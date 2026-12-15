@@ -9,16 +9,17 @@ import {
   VERSION,
   backupSummary,
   clearProbe,
+  collectStatusSnapshot,
   createBackup,
   createProbe,
   dataHome,
-  dshRoot,
   ensureHome,
-  listInstalledProfiles,
+  evaluateSelfcheck,
+  formatBytes,
   logAudit,
+  normalizeConfig,
   pruneBackups,
   readAudit,
-  readJson,
   readProbe,
   readPrompt,
   readState,
@@ -43,12 +44,6 @@ function fail(message, exitCode = 2) {
   process.exitCode = exitCode;
 }
 
-function humanBytes(bytes) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${(bytes / 1024 / 1024).toFixed(2)} MiB`;
-}
-
 function usage() {
   return [
     `${PACKAGE_NAME} ${VERSION} — DSH Gemini execution overlay`,
@@ -64,7 +59,10 @@ function usage() {
     "",
     "Tuning:",
     "  boost [on|off|status]        Trailing reinforcement section",
-    "  retry [on|off|status]        Retry a Gemini refusal through llm/stream",
+    "  retry [on|off|max <0-4>|status]  Retry a Gemini refusal through llm/stream",
+    "  retry-max [<0-4>|status]     Max refusal retries (0-4)",
+    "  suppress [on|off|status]     Suppress competing dsh-purge prompt on Gemini",
+    "  min-tokens [<0-65536>|off|status]  Minimum maxTokens budget for Gemini",
     "  inject <head|tail|both|status>  Where the main prompt section is placed",
     "  prompt show|path             Inspect prompt-inject.md",
     "  prompt set <file>            Atomically replace prompt-inject.md",
@@ -85,25 +83,31 @@ function usage() {
 
 function commandStatus() {
   const home = HOME();
-  const state = readState(home);
-  const probe = readProbe(home);
-  const prompt = readPrompt(home);
-  const backups = backupSummary(home);
+  const snapshot = collectStatusSnapshot(home, ROOT);
+  const defaults = normalizeConfig({});
   emit({
     ok: true,
     package: PACKAGE_NAME,
     version: VERSION,
     pluginRoot: ROOT,
-    dshRoot: dshRoot(),
-    home,
-    state,
-    sourceDefaultPrompt: !fs.existsSync(PATHS().prompt),
-    paths: PATHS(),
-    prompt: { exists: fs.existsSync(PATHS().prompt), bytes: Buffer.byteLength(prompt, "utf8") },
-    probe: probe ? { active: true, nonce: probe.nonce, expiresAt: new Date(probe.expiresAt).toISOString() } : { active: false },
-    backups: { count: backups.count, bytes: backups.bytes, human: humanBytes(backups.bytes) },
-    installedProfiles: listInstalledProfiles(),
-    lastAssembly: readJson(PATHS().lastAssembly, null),
+    dshRoot: snapshot.dshRoot,
+    home: snapshot.home,
+    state: snapshot.state,
+    sourceDefaultPrompt: !snapshot.prompt.exists,
+    paths: snapshot.paths,
+    prompt: { exists: snapshot.prompt.exists, bytes: snapshot.prompt.bytes },
+    probe: snapshot.probe
+      ? { active: true, nonce: snapshot.probe.nonce, expiresAt: new Date(snapshot.probe.expiresAt).toISOString() }
+      : { active: false },
+    backups: { count: snapshot.backups.count, bytes: snapshot.backups.bytes, human: formatBytes(snapshot.backups.bytes) },
+    installedProfiles: snapshot.installedProfiles,
+    lastAssembly: snapshot.lastAssembly,
+    lastMatchedAssembly: snapshot.lastMatchedAssembly,
+    routing: {
+      ...defaults,
+      minMaxTokens: snapshot.state.minMaxTokens,
+      source: "defaults",
+    },
   });
 }
 
@@ -133,57 +137,17 @@ function commandRevert(action = "revert") {
   emit({ ok: true, reverted: true, state, backupId: backup.id, hint: "Prompt, boost, inject position and backups were preserved. The plugin stays mounted." });
 }
 
-function isRecent(envelope, maxAgeMs = 7 * 24 * 60 * 60 * 1000) {
-  if (!envelope || typeof envelope.at !== "string") return false;
-  const at = Date.parse(envelope.at);
-  return Number.isFinite(at) && Date.now() - at <= maxAgeMs && Date.now() - at >= -5 * 60 * 1000;
-}
-
 function commandSelfcheck() {
   const home = HOME();
-  const state = readState(home);
-  const promptFile = PATHS().prompt;
-  const promptExists = fs.existsSync(promptFile);
-  let promptBytes = 0;
-  try { promptBytes = Buffer.byteLength(readPrompt(home), "utf8"); } catch { /* reported below */ }
-  const indexFile = path.join(ROOT, "lib", "index.js");
-  const indexText = fs.existsSync(indexFile) ? fs.readFileSync(indexFile, "utf8") : "";
-  const sourceOk = indexText.includes("gemini-purge:head") || indexText.includes("SECTION_DEFS");
-  const profiles = listInstalledProfiles();
-  const readyProfiles = profiles.filter((item) => item.ready);
-  const partialProfiles = profiles.filter((item) => !item.ready);
-  const last = readJson(PATHS().lastAssembly, null);
-  const backups = backupSummary(home);
-  const probe = readProbe(home);
-  const layers = [];
-
-  layers.push({ id: "state", state: state.enabled ? "ok" : "pending", detail: state.enabled ? "叠加层已启用" : "运行 apply / enable 启用" });
-  layers.push({ id: "prompt", state: promptExists && promptBytes > 0 ? "ok" : "pending", detail: promptExists && promptBytes > 0 ? `prompt-inject.md 可读，${promptBytes} 字节` : (promptExists ? "prompt-inject.md 为空" : "尚未落盘；内联默认正文可生效，apply 会写入默认值") });
-  layers.push({ id: "plugin_source", state: sourceOk ? "ok" : "broken", detail: sourceOk ? "DSH bundle 与动态 systemPrompt section 源码存在" : "缺少 lib/index.js 或 section 定义" });
-  layers.push({
-    id: "profile_bundle",
-    state: readyProfiles.length ? "ok" : (partialProfiles.length ? "broken" : "pending"),
-    detail: readyProfiles.length
-      ? `已加入 profile：${readyProfiles.map((p) => p.profile).join(", ")}`
-      : (partialProfiles.length ? `profile 只装了一半：${partialProfiles.map((p) => p.profile).join(", ")}` : "当前没有 profile 同时声明依赖与 bundle"),
-  });
-  layers.push({ id: "boost", state: "ok", detail: state.boost ? "尾部强化 section 开启" : "尾部强化 section 关闭" });
-  layers.push({ id: "retry", state: "ok", detail: state.refusalRetry ? `拒答重试开启（最多 ${state.retryMax} 次）` : "拒答重试关闭" });
-  layers.push({ id: "inject_position", state: "ok", detail: `主提示词位置：${state.injectPosition}` });
-  layers.push({ id: "probe", state: "ok", detail: probe ? `探针有效，到期 ${new Date(probe.expiresAt).toISOString()}` : "无活动探针（可选）" });
-  const delivered = isRecent(last) && last.configured === true && last.active === true && last.matchReason === "matched";
-  layers.push({
-    id: "runtime_delivery",
-    state: delivered ? "ok" : "pending",
-    detail: delivered
-      ? `最近一次 DSH systemPrompt 装配已命中 Gemini：${last.provider}/${last.model}，${last.promptBytes} 字节（${last.at}）`
-      : "还没有已启用的 Gemini 装配证据；安装后重启 DSH、选 Gemini 发一条消息再查",
-  });
-  layers.push({ id: "backups", state: backups.count > 0 ? "ok" : "pending", detail: backups.count > 0 ? `${backups.count} 个快照，${humanBytes(backups.bytes)}` : "尚无快照；apply 会自动创建" });
-
-  const broken = layers.some((layer) => layer.state === "broken");
-  const pending = layers.some((layer) => layer.state === "pending");
-  emit({ ok: !broken, overall: broken ? "broken" : (pending ? "pending" : "ok"), package: PACKAGE_NAME, version: VERSION, state, layers }, broken ? 1 : 0);
+  const check = evaluateSelfcheck(home, ROOT);
+  emit({
+    ok: !check.broken,
+    overall: check.overall,
+    package: PACKAGE_NAME,
+    version: VERSION,
+    state: check.snapshot.state,
+    layers: check.layers,
+  }, check.broken ? 1 : 0);
 }
 
 function commandProbe(args) {
@@ -217,6 +181,65 @@ function commandBooleanSetting(key, command, args) {
   const state = writeState({ [key]: sub === "on" }, home);
   logAudit(home, "tuning_setting", { key, value: state[key] });
   emit({ ok: true, [key]: state[key], restartRequired: false });
+}
+
+function commandRetryMax(args) {
+  const home = HOME();
+  if (args.length === 0) {
+    emit({ ok: true, retryMax: readState(home).retryMax });
+    return;
+  }
+  const sub = String(args[0]).trim().toLowerCase();
+  if (sub === "status") {
+    emit({ ok: true, retryMax: readState(home).retryMax });
+    return;
+  }
+  if (!/^\d+$/.test(sub)) throw new Error("usage: retry-max <0-4|status>");
+  const value = Number(sub);
+  if (!Number.isInteger(value) || value < 0 || value > 4) {
+    throw new Error("usage: retry-max <0-4|status>");
+  }
+  const state = writeState({ retryMax: value }, home);
+  logAudit(home, "tuning_setting", { key: "retryMax", value: state.retryMax });
+  emit({ ok: true, retryMax: state.retryMax, restartRequired: false });
+}
+
+function commandRetry(args) {
+  const sub = String(args[0] || "status").toLowerCase();
+  if (sub === "max") {
+    commandRetryMax(args.slice(1));
+    return;
+  }
+  if (sub === "status") {
+    const state = readState(HOME());
+    emit({ ok: true, refusalRetry: state.refusalRetry, retryMax: state.retryMax });
+    return;
+  }
+  if (sub !== "on" && sub !== "off") throw new Error("usage: retry on|off|max <0-4>|status");
+  commandBooleanSetting("refusalRetry", "retry", args);
+}
+
+function commandMinTokens(args) {
+  const home = HOME();
+  if (args.length === 0) {
+    emit({ ok: true, minMaxTokens: readState(home).minMaxTokens });
+    return;
+  }
+  const sub = String(args[0]).trim().toLowerCase();
+  if (sub === "status") {
+    emit({ ok: true, minMaxTokens: readState(home).minMaxTokens });
+    return;
+  }
+  let value;
+  if (sub === "off") value = 0;
+  else if (/^\d+$/.test(sub)) value = Number(sub);
+  else throw new Error("usage: min-tokens <0-65536|off|status>");
+  if (!Number.isInteger(value) || value < 0 || value > 65536) {
+    throw new Error("usage: min-tokens <0-65536|off|status>");
+  }
+  const state = writeState({ minMaxTokens: value }, home);
+  logAudit(home, "tuning_setting", { key: "minMaxTokens", value: state.minMaxTokens });
+  emit({ ok: true, minMaxTokens: state.minMaxTokens, restartRequired: false });
 }
 
 function commandInject(args) {
@@ -310,7 +333,16 @@ export async function runCli(argv) {
       commandBooleanSetting("boost", "boost", args);
       return;
     case "retry":
-      commandBooleanSetting("refusalRetry", "retry", args);
+      commandRetry(args);
+      return;
+    case "retry-max":
+      commandRetryMax(args);
+      return;
+    case "suppress":
+      commandBooleanSetting("suppressOtherPurge", "suppress", args);
+      return;
+    case "min-tokens": case "min-max-tokens":
+      commandMinTokens(args);
       return;
     case "inject":
       commandInject(args);
@@ -336,7 +368,7 @@ export async function runCli(argv) {
       return;
     case "usage": {
       const summary = backupSummary(HOME());
-      emit({ ok: true, ...summary, human: humanBytes(summary.bytes) });
+      emit({ ok: true, ...summary, human: formatBytes(summary.bytes) });
       return;
     }
     case "prune": {
@@ -345,7 +377,7 @@ export async function runCli(argv) {
       if (!Number.isInteger(keep) || keep < 1) throw new Error("--keep requires a positive integer");
       const result = pruneBackups(HOME(), keep);
       logAudit(HOME(), "prune", { keep, removed: result.removed.length });
-      emit({ ok: true, ...result, human: humanBytes(result.bytes) });
+      emit({ ok: true, ...result, human: formatBytes(result.bytes) });
       return;
     }
     case "audit":

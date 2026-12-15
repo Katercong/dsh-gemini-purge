@@ -9,6 +9,9 @@
       const React = require("react");
       const h = React.createElement;
       const { useCallback, useEffect, useState } = React;
+      const useRef = typeof React.useRef === "function"
+        ? React.useRef
+        : ((initial) => useState(() => ({ current: initial }))[0]);
       const VERSION = "0.2.0";
 
       const CSS = `
@@ -59,8 +62,14 @@
 .gp-card-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 9px; color: var(--dsw-alias-label-secondary, #9b9b9b); font-size: 11.5px; }
 .gp-segment { display: inline-flex; padding: 3px; border: 1px solid var(--dsw-alias-border-l1, #3a3a3a); border-radius: 9px; background: var(--dsw-alias-bg-layer-2, #232323); gap: 2px; }
 .gp-segment button { min-width: 62px; padding: 5px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary, #aaa); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.gp-segment.compact button { min-width: 34px; padding: 5px 8px; }
 .gp-segment button.active { background: var(--dsw-alias-bg-layer-3, #3a3a3a); color: var(--dsw-alias-label-primary, #fff); box-shadow: 0 1px 3px rgb(0 0 0 / .18); }
 .gp-segment button:disabled { opacity: .5; cursor: default; }
+.gp-inline-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+.gp-input, .gp-select { min-height: 29px; padding: 4px 8px; border: 1px solid var(--dsw-alias-border-l1, #3a3a3a); border-radius: 7px; background: var(--dsw-alias-bg-layer-2, #232323); color: inherit; font: inherit; font-size: 12px; }
+.gp-input { width: 82px; text-align: right; }
+.gp-input:focus, .gp-select:focus { outline: none; border-color: var(--dsw-alias-label-brand, #6f8fff); }
+.gp-routing { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--dsw-alias-border-l1, #303030); display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; }
 .gp-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--dsw-alias-border-l1, #303030); }
 .gp-row:first-of-type { border-top: 0; padding-top: 1px; }
 .gp-row-label { min-width: 0; }
@@ -129,14 +138,28 @@
         }
       }
 
-      async function requestJson(pathname, init = {}) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 20000);
+      async function requestJson(pathname, init = {}, externalSignal = null) {
+        const controller = typeof AbortController === "function" ? new AbortController() : null;
+        let timedOut = false;
+        const timer = setTimeout(() => {
+          timedOut = true;
+          try { controller?.abort(); } catch { /* best effort */ }
+        }, 20000);
+        const onExternalAbort = () => {
+          try { controller?.abort(); } catch { /* best effort */ }
+        };
+        if (externalSignal) {
+          if (externalSignal.aborted) {
+            clearTimeout(timer);
+            throw Object.assign(new Error("aborted"), { name: "AbortError" });
+          }
+          externalSignal.addEventListener?.("abort", onExternalAbort, { once: true });
+        }
         try {
           const response = await fetch(apiUrl(pathname), {
             cache: "no-store",
             credentials: "same-origin",
-            signal: controller.signal,
+            ...(controller ? { signal: controller.signal } : {}),
             ...init,
           });
           const text = await response.text();
@@ -144,8 +167,17 @@
           try { data = text ? JSON.parse(text) : null; } catch { throw new Error(`${response.status} 非 JSON 响应`); }
           if (!response.ok || data?.ok === false) throw new Error(data?.error || `${response.status} ${response.statusText}`);
           return data;
+        } catch (err) {
+          if (externalSignal?.aborted && !timedOut) {
+            throw Object.assign(new Error("aborted"), { name: "AbortError" });
+          }
+          if (timedOut) {
+            throw new Error("请求超时（20s）");
+          }
+          throw err;
         } finally {
           clearTimeout(timer);
+          externalSignal?.removeEventListener?.("abort", onExternalAbort);
         }
       }
 
@@ -164,6 +196,7 @@
         profile_bundle: "Profile 挂载",
         boost: "强化段",
         retry: "拒答重试",
+        suppress_other_purge: "冲突过滤",
         inject_position: "注入位置",
         probe: "运行时探针",
         runtime_delivery: "Gemini 装配",
@@ -172,6 +205,8 @@
       const ACTION_LABELS = {
         apply: "应用",
         revert: "回退",
+        enable: "启用",
+        disable: "停用",
         tuning_setting: "调整设置",
         prompt_set: "保存提示词",
         prompt_reset: "重置提示词",
@@ -180,9 +215,33 @@
         backup: "手动快照",
         rollback: "回滚快照",
         prune: "清理快照",
+        assemble_filter: "冲突过滤安装",
+        assemble_filter_error: "冲突过滤异常",
+        roleplay_model_rewrite: "剧场模型改写",
+        refusal_retry: "触发拒答重试",
+        refusal_retry_outcome: "重试结果",
+        retry_hook_error: "重试钩子异常",
+        empty_output: "空输出诊断",
+        stream_error: "流式异常",
+      };
+      const SETTING_LABELS = {
+        boost: "尾部强化",
+        refusalRetry: "拒答重试",
+        retryMax: "最大重试",
+        suppressOtherPurge: "过滤 dsh-purge",
+        minMaxTokens: "最小输出预算",
+        injectPosition: "注入位置",
+      };
+      const OUTCOME_LABELS = {
+        recovered: "重试成功",
+        refused: "仍拒答",
+        retry_error: "重试失败",
+        aborted: "已中止",
+        stream_error: "流错误",
       };
       const POSITION_LABELS = { head: "头部", tail: "尾部", both: "两头" };
       const OVERALL_LABELS = { ok: "已就绪", pending: "待完成", broken: "有异常" };
+      const MIN_TOKEN_PRESETS = [0, 4096, 8192, 16384];
 
       function fmtTime(value) {
         if (!value) return "—";
@@ -190,10 +249,80 @@
         return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
       }
 
+      function byteLength(text) {
+        const value = String(text ?? "");
+        if (typeof Blob === "function") return new Blob([value]).size;
+        if (typeof TextEncoder === "function") return new TextEncoder().encode(value).length;
+        return value.length;
+      }
+
       function bytesText(bytes) {
-        if (!Number.isFinite(bytes)) return "—";
+        if (!Number.isFinite(bytes) || bytes < 0) return "—";
         if (bytes < 1024) return `${bytes} B`;
-        return `${(bytes / 1024).toFixed(1)} KiB`;
+        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+        return `${(bytes / 1024 / 1024).toFixed(2)} MiB`;
+      }
+
+      function formatAuditDetail(entry) {
+        const parts = [fmtTime(entry.at)];
+        if (entry.source === "panel") parts.push("页面");
+        switch (entry.action) {
+          case "tuning_setting": {
+            const key = SETTING_LABELS[entry.key] || entry.key || "";
+            if (key) parts.push(`${key}=${String(entry.value)}`);
+            break;
+          }
+          case "prompt_set":
+            if (Number.isFinite(entry.bytes)) parts.push(bytesText(entry.bytes));
+            break;
+          case "probe_new":
+            if (entry.nonce) parts.push(`[${entry.nonce}]`);
+            break;
+          case "prune":
+            if (Number.isFinite(entry.removed)) parts.push(`删 ${entry.removed} 留 ${entry.keep ?? ""}`);
+            break;
+          case "rollback":
+            if (entry.withPrompt) parts.push("含提示词");
+            break;
+          case "assemble_filter":
+            parts.push(entry.installed ? (entry.mode ? `已安装 (${entry.mode})` : "已安装") : "未安装");
+            if (entry.upgraded) parts.push("热升级");
+            break;
+          case "roleplay_model_rewrite":
+            if (entry.from && entry.to) parts.push(`${entry.from} → ${entry.to}`);
+            break;
+          case "refusal_retry":
+            parts.push(`第 ${entry.attempt ?? "?"} 次 (${entry.frame || "nudge"})`);
+            if (entry.model) parts.push(entry.model);
+            break;
+          case "refusal_retry_outcome":
+            parts.push(OUTCOME_LABELS[entry.outcome] || entry.outcome || "");
+            if (entry.attempt) parts.push(`第 ${entry.attempt} 次`);
+            if (entry.outcome === "recovered" && entry.chars) parts.push(`${entry.chars} 字`);
+            if (entry.rateLimited) parts.push("HTTP 429");
+            else if (entry.status) parts.push(`HTTP ${entry.status}`);
+            if (entry.error) parts.push(entry.error);
+            break;
+          case "empty_output":
+            parts.push(entry.thinkingExhausted ? "思考耗尽" : "空正文");
+            if (entry.reasoningChars) parts.push(`思考 ${entry.reasoningChars} 字`);
+            if (entry.maxTokens) parts.push(`maxTokens=${entry.maxTokens}`);
+            if (entry.finishReason) parts.push(entry.finishReason);
+            break;
+          case "stream_error":
+            parts.push(entry.rateLimited ? "HTTP 429 限流" : (entry.status ? `HTTP ${entry.status}` : "流异常"));
+            if (entry.phase) parts.push(entry.phase);
+            if (entry.error) parts.push(entry.error);
+            break;
+          case "assemble_filter_error":
+          case "retry_hook_error":
+            if (entry.error) parts.push(entry.error);
+            break;
+          default:
+            break;
+        }
+        if (entry.backupId) parts.push(entry.backupId);
+        return parts.filter(Boolean).join(" · ");
       }
 
       function DotBadge({ tone, children }) {
@@ -218,54 +347,139 @@
       function useStatus() {
         const [data, setData] = useState(null);
         const [error, setError] = useState("");
-        const reload = useCallback(async () => {
+        const [refreshing, setRefreshing] = useState(false);
+        const seqRef = useRef(0);
+        const mountedRef = useRef(true);
+        const inFlightRef = useRef(null);
+        const promptCacheRef = useRef({ version: "", text: "" });
+
+        const reload = useCallback(async ({ forceFull = false, manual = false, background = false } = {}) => {
+          if (background && inFlightRef.current) return null;
+          const seq = ++seqRef.current;
+          if (inFlightRef.current?.controller) {
+            try { inFlightRef.current.controller.abort(); } catch { /* best effort */ }
+          }
+          const controller = typeof AbortController === "function" ? new AbortController() : null;
+          const token = { seq, controller };
+          inFlightRef.current = token;
+          if (manual) setRefreshing(true);
           try {
-            const next = await requestJson("/gemini-purge/status");
+            const headers = !forceFull && promptCacheRef.current.version
+              ? { "x-dsh-gemini-purge-prompt-version": promptCacheRef.current.version }
+              : undefined;
+            const next = await requestJson("/gemini-purge/status", headers ? { headers } : {}, controller?.signal);
+            if (!mountedRef.current || seq !== seqRef.current) return null;
+            if (next && next.prompt) {
+              if (next.prompt.unchanged === true && typeof next.prompt.text !== "string") {
+                next.prompt = { ...next.prompt, text: promptCacheRef.current.text };
+              } else if (typeof next.prompt.text === "string") {
+                promptCacheRef.current = {
+                  version: typeof next.prompt.version === "string" ? next.prompt.version : "",
+                  text: next.prompt.text,
+                };
+              }
+            }
             setData(next);
             setError("");
+            return next;
           } catch (err) {
+            if (err?.name === "AbortError" || !mountedRef.current || seq !== seqRef.current) return null;
             setError(String(err?.message || err));
+            return null;
+          } finally {
+            if (inFlightRef.current === token) inFlightRef.current = null;
+            if (mountedRef.current && seq === seqRef.current) {
+              setRefreshing(false);
+            }
           }
         }, []);
+
         useEffect(() => {
-          reload();
-          const timer = setInterval(reload, 5000);
-          return () => clearInterval(timer);
+          mountedRef.current = true;
+          reload({ forceFull: true });
+          const poll = () => {
+            if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+            reload({ background: true });
+          };
+          const timer = setInterval(poll, 5000);
+          const onVisibility = () => {
+            if (typeof document === "undefined" || document.visibilityState !== "hidden") reload();
+          };
+          const canListenVisibility = typeof document !== "undefined" && typeof document.addEventListener === "function";
+          if (canListenVisibility) document.addEventListener("visibilitychange", onVisibility);
+          return () => {
+            mountedRef.current = false;
+            clearInterval(timer);
+            if (canListenVisibility && typeof document.removeEventListener === "function") {
+              document.removeEventListener("visibilitychange", onVisibility);
+            }
+            try { inFlightRef.current?.controller?.abort(); } catch { /* best effort */ }
+            inFlightRef.current = null;
+          };
         }, [reload]);
-        return { data, error, reload };
+
+        return { data, error, refreshing, reload };
       }
 
       function PurgePage() {
-        const { data, error, reload } = useStatus();
+        const { data, error, refreshing, reload } = useStatus();
         const [draft, setDraft] = useState(null);
         const [dirty, setDirty] = useState(false);
         const [busy, setBusy] = useState("");
         const [notice, setNotice] = useState(null);
         const [restorePrompt, setRestorePrompt] = useState(false);
+        const [pruneKeep, setPruneKeep] = useState(10);
+        const [customTokens, setCustomTokens] = useState("");
+        const mountedRef = useRef(true);
+
+        useEffect(() => {
+          mountedRef.current = true;
+          return () => { mountedRef.current = false; };
+        }, []);
 
         const serverText = data?.prompt?.text ?? "";
         useEffect(() => {
           if (!dirty) setDraft(serverText);
         }, [serverText, dirty]);
 
+        const serverMinTokens = data?.routing?.minMaxTokens ?? data?.state?.minMaxTokens ?? 4096;
+        useEffect(() => {
+          setCustomTokens(String(serverMinTokens));
+        }, [serverMinTokens]);
+
         const act = useCallback(async (action, extra = {}, successText = "已更新") => {
           setBusy(action);
           setNotice(null);
           try {
             const result = await actRequest(action, extra);
-            if (action === "prompt_save" || action === "prompt_reset" || (action === "rollback" && extra.withPrompt === true)) setDirty(false);
+            if (!mountedRef.current) return;
+            const syncPrompt = action === "prompt_save" || action === "prompt_reset" || (action === "rollback" && extra.withPrompt === true);
             let text = successText;
             if (action === "probe_new" && result?.probe?.nonce) {
               text = `探针已生成：${result.probe.nonce}\n切到 DSH 的 Gemini 会话发一条消息，回复末尾原样出现该标记就说明链路通了。`;
+            } else if (action === "prune" && Array.isArray(result?.removed)) {
+              text = result.removed.length > 0
+                ? `已清理 ${result.removed.length} 个旧快照，保留 ${result.kept} 个（${bytesText(result.bytes)}）。`
+                : `没有需要清理的快照（当前保留 ${result.kept} 个）。`;
             } else if (result?.backupId) {
               text += `（已创建快照 ${result.backupId}）`;
             }
+            const fresh = await reload({ forceFull: syncPrompt });
+            if (!mountedRef.current) return;
+            if (syncPrompt && fresh) {
+              setDraft(fresh.prompt?.text ?? (action === "prompt_save" ? String(extra.text ?? "") : ""));
+              setDirty(false);
+            }
             setNotice({ kind: "ok", text });
-            await reload();
           } catch (err) {
-            setNotice({ kind: "error", text: String(err?.message || err) });
+            if (!mountedRef.current) return;
+            const msg = String(err?.message || err);
+            const friendly = /^unknown action:/i.test(msg)
+              ? `当前运行中的 DSH 宿主版本暂不支持此操作（${action}），请重载插件或重启 DSH 后再试。`
+              : msg;
+            setNotice({ kind: "error", text: friendly });
           } finally {
-            setBusy("");
+            if (mountedRef.current) setBusy("");
           }
         }, [reload]);
 
@@ -276,17 +490,37 @@
               error ? h("div", { className: "gp-notice error" }, `无法读取状态：${error}`) : h("div", { className: "gp-loading" }, "正在读取 Gemini Purge 状态…")));
         }
 
-        const state = data.state;
-        const last = data.lastAssembly;
+        const state = data.state || {};
+        const last = data.lastAssembly || null;
+        const lastMatched = data.lastMatchedAssembly || last?.lastMatchedAssembly || (last?.active && last?.matchReason === "matched" ? last : null);
+        const routing = data.routing || null;
+        const retryMax = Number.isInteger(state.retryMax) ? state.retryMax : 3;
+        const minMaxTokens = Number.isInteger(routing?.minMaxTokens)
+          ? routing.minMaxTokens
+          : (Number.isInteger(state.minMaxTokens) ? state.minMaxTokens : 4096);
+        const suppressOtherPurge = state.suppressOtherPurge !== false;
         const profileOk = data.installedProfiles?.some((item) => item.ready);
         const busyAny = Boolean(busy);
-        const promptDirty = dirty && draft !== serverText;
+        const editorText = draft ?? "";
+        const promptDirty = dirty && editorText !== serverText;
+        const editorChars = editorText.length;
+        const editorLines = editorText ? editorText.split(/\r?\n/).length : 0;
+        const editorBytes = byteLength(editorText);
         const overallTone = data.overall === "ok" ? "ok" : data.overall === "broken" ? "broken" : "pending";
-        const routeText = !last ? "尚无装配记录" : (last.active ? "Gemini 已命中" : (last.matchReason === "provider-excluded" || last.matchReason === "model-excluded" ? "当前路由已排除" : "未命中"));
+        const routeBadge = last?.active
+          ? { tone: "ok", label: "Gemini 已命中" }
+          : lastMatched
+            ? { tone: "ok", label: "Gemini 已验证" }
+            : (last && (last.matchReason === "provider-excluded" || last.matchReason === "model-excluded"))
+              ? { tone: "pending", label: "当前路由已排除" }
+              : { tone: "pending", label: "尚无装配记录" };
         const visibleLayers = data.layers || [];
-        const promptNote = data.prompt.exists
+        const promptNote = data.prompt?.exists
           ? `已保存 · ${bytesText(data.prompt.bytes)} · ${fmtTime(data.prompt.modifiedAt)}`
           : "尚未落盘：当前使用内置默认值，点击“应用”或“保存”写入文件";
+        const trimmedCustomTokens = String(customTokens ?? "").trim();
+        const parsedCustomTokens = /^\d+$/.test(trimmedCustomTokens) ? Number(trimmedCustomTokens) : NaN;
+        const customTokensValid = Number.isInteger(parsedCustomTokens) && parsedCustomTokens >= 0 && parsedCustomTokens <= 65536;
 
         return h("div", { className: "gp-page" },
           h("style", null, CSS),
@@ -300,8 +534,10 @@
                 h("div", { className: "gp-badges" },
                   h(DotBadge, { tone: state.enabled ? "ok" : "pending" }, state.enabled ? "已应用" : "未应用"),
                   h(DotBadge, { tone: overallTone }, OVERALL_LABELS[data.overall] || data.overall),
-                  h(DotBadge, { tone: routeText === "Gemini 已命中" ? "ok" : "pending" }, routeText)),
+                  h(DotBadge, { tone: routeBadge.tone }, routeBadge.label)),
                 h("div", { className: "gp-actions" },
+                  h("button", { className: "gp-btn", disabled: busyAny || refreshing, onClick: () => reload({ forceFull: true, manual: true }) },
+                    refreshing ? "刷新中…" : "刷新"),
                   h("button", { className: "gp-btn primary", disabled: busyAny, onClick: () => act("apply", {}, state.enabled ? "已重新应用，下一次 Gemini 装配会使用当前提示词与设置。" : "已应用。下一次 Gemini 装配会注入提示词。") },
                     busy === "apply" ? "处理中…" : (state.enabled ? "重新应用" : "应用")),
                   h("button", { className: "gp-btn", disabled: busyAny || !state.enabled, onClick: () => act("revert", {}, "已回退。叠加层停止注入，提示词和设置保留。") },
@@ -323,31 +559,71 @@
               profileOk
                 ? h("div", { className: "gp-route" },
                     h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "DSH Profile"), h("div", { className: "gp-route-val" }, data.installedProfiles.filter((item) => item.ready).map((item) => item.profile).join(", "))),
-                    h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "最近 provider / model"), h("div", { className: "gp-route-val gp-mono" }, last ? `${last.provider || "unknown"} / ${last.model || "unknown"}` : "等待 Gemini 装配")),
-                    h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "最近装配"), h("div", { className: "gp-route-val" }, last ? fmtTime(last.at) : "—")),
+                    h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "最近命中 Gemini"), h("div", { className: "gp-route-val gp-mono" }, lastMatched ? `${lastMatched.provider || "unknown"} / ${lastMatched.model || "unknown"}` : "等待 Gemini 装配")),
+                    h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "最近一次装配"), h("div", { className: "gp-route-val gp-mono" }, last ? `${last.provider || "unknown"} / ${last.model || "unknown"}` : "—")),
+                    h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "装配时间"), h("div", { className: "gp-route-val" }, last ? fmtTime(last.at) : "—")),
                     h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "匹配结果"), h("div", { className: "gp-route-val" }, last ? (last.matchReason === "matched" ? "匹配 Gemini" : (last.matchReason || "unknown")) : "—")))
-                : h("p", { className: "gp-muted gp-small", style: { margin: 0 } }, "尚未检测到完整挂载的 profile。当前页面可用，但需要把 dsh-gemini-purge 同时加入 profile 依赖和 bundles 才会加载。")
+                : h("p", { className: "gp-muted gp-small", style: { margin: 0 } }, "尚未检测到完整挂载的 profile。当前页面可用，但需要把 dsh-gemini-purge 同时加入 profile 依赖和 bundles 才会加载。"),
+              routing
+                ? h("div", { className: "gp-routing" },
+                    h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "匹配 Providers"), h("div", { className: "gp-route-val gp-mono" }, (routing.providers || []).join(", ") || "—")),
+                    h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "匹配 Models"), h("div", { className: "gp-route-val gp-mono" }, (routing.models || []).join(", ") || "—")),
+                    (routing.excludeProviders?.length || routing.excludeModels?.length)
+                      ? h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "排除规则"), h("div", { className: "gp-route-val gp-mono" }, [
+                          routing.excludeProviders?.length ? `p:${routing.excludeProviders.join(",")}` : "",
+                          routing.excludeModels?.length ? `m:${routing.excludeModels.join(",")}` : "",
+                        ].filter(Boolean).join(" · ")))
+                      : null,
+                    h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "剧场改写目标"), h("div", { className: "gp-route-val gp-mono" }, routing.roleplayModel || "关闭")),
+                    h("div", { className: "gp-route-item" }, h("div", { className: "gp-route-key" }, "最小输出预算"), h("div", { className: "gp-route-val gp-mono" }, minMaxTokens > 0 ? String(minMaxTokens) : "关闭")))
+                : null
               ),
 
               h(Card, {
                 title: "提示词",
                 description: "根据 Meowssiah 2.1.9-3 预置改写的 DSH 版本：通用执行 + 剧场模式，不依赖预设宏、自定义工具或前端脚本。",
                 actions: [
-                  h("button", { key: "reset", className: "gp-btn small", disabled: busyAny, onClick: () => act("prompt_reset", {}, "提示词已恢复为内置的 Meowssiah 适配版，旧文本已进入快照。") }, busy === "prompt_reset" ? "重置中…" : "恢复默认"),
-                  h("button", { key: "save", className: "gp-btn primary small", disabled: busyAny || draft === null || !promptDirty, onClick: () => act("prompt_save", { text: draft ?? "" }, "提示词已保存，下一次 Gemini 装配生效。") }, busy === "prompt_save" ? "保存中…" : (promptDirty ? "保存修改" : "已保存")),
+                  h("button", {
+                    key: "discard",
+                    className: "gp-btn small",
+                    disabled: busyAny || !promptDirty,
+                    onClick: () => { setDraft(serverText); setDirty(false); },
+                  }, "放弃修改"),
+                  h("button", {
+                    key: "reset",
+                    className: "gp-btn small",
+                    disabled: busyAny,
+                    onClick: () => act("prompt_reset", {}, "提示词已恢复为内置的 Meowssiah 适配版，旧文本已进入快照。"),
+                  }, busy === "prompt_reset" ? "重置中…" : "恢复默认"),
+                  h("button", {
+                    key: "save",
+                    className: "gp-btn primary small",
+                    disabled: busyAny || draft === null || !promptDirty,
+                    onClick: () => act("prompt_save", { text: editorText }, "提示词已保存，下一次 Gemini 装配生效。"),
+                  }, busy === "prompt_save" ? "保存中…" : (promptDirty ? "保存修改" : "已保存")),
                 ],
               },
               h("textarea", {
                 className: "gp-textarea",
-                value: draft ?? "",
+                value: editorText,
                 spellCheck: false,
                 disabled: busyAny,
                 "aria-label": "Gemini Purge 提示词",
                 onChange: (event) => { setDraft(event.target.value); setDirty(event.target.value !== serverText); },
+                onKeyDown: (event) => {
+                  if ((event.ctrlKey || event.metaKey) && String(event.key || "").toLowerCase() === "s") {
+                    event.preventDefault();
+                    if (!busyAny && promptDirty && draft !== null) {
+                      act("prompt_save", { text: editorText }, "提示词已保存，下一次 Gemini 装配生效。");
+                    }
+                  }
+                },
               }),
               h("div", { className: "gp-card-foot" },
-                h("span", null, promptDirty ? `有未保存修改 · ${bytesText(new Blob([draft ?? ""]).size)}` : promptNote),
-                h("span", { className: "gp-mono", title: data.paths.prompt }, data.paths.prompt))),
+                h("span", null, promptDirty
+                  ? `有未保存修改 · ${editorChars} 字 · ${editorLines} 行 · ${bytesText(editorBytes)} · Ctrl/Cmd+S 保存`
+                  : `${promptNote} · ${editorChars} 字 · ${editorLines} 行`),
+                h("span", { className: "gp-mono", title: data.paths?.prompt || "" }, data.paths?.prompt || ""))),
 
               h("div", { className: "gp-grid even" },
                 h(Card, { title: "注入控制", description: "切换后无需重启插件，下一次 Gemini 装配读取新值。" },
@@ -367,19 +643,68 @@
                       h("input", { type: "checkbox", checked: Boolean(state.boost), disabled: busyAny, onChange: (event) => act(event.target.checked ? "boost_on" : "boost_off", {}, event.target.checked ? "尾部强化段已开启。" : "尾部强化段已关闭。") }),
                       state.boost ? "开启" : "关闭")),
                   h("div", { className: "gp-row" },
-                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "拒答重试"), h("div", { className: "gp-row-desc" }, "Gemini 返回推脱时缓存并丢弃拒答，自动加固系统提示并最多重试 3 次。")),
+                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "过滤冲突 dsh-purge"), h("div", { className: "gp-row-desc" }, "在 Gemini 路由移除冲突的 dsh-purge / dshpg-* sections；DeepSeek 路由不受影响。")),
+                    h("label", { className: "gp-check" },
+                      h("input", { type: "checkbox", checked: suppressOtherPurge, disabled: busyAny, onChange: (event) => act(event.target.checked ? "suppress_on" : "suppress_off", {}, event.target.checked ? "已开启冲突 dsh-purge 过滤。" : "已关闭冲突 dsh-purge 过滤。") }),
+                      suppressOtherPurge ? "开启" : "关闭")),
+                  h("div", { className: "gp-row" },
+                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "拒答重试"), h("div", { className: "gp-row-desc" }, `Gemini 返回推脱时缓存并丢弃拒答，自动加固系统提示并最多重试 ${retryMax} 次。`)),
                     h("label", { className: "gp-check" },
                       h("input", { type: "checkbox", checked: Boolean(state.refusalRetry), disabled: busyAny, onChange: (event) => act(event.target.checked ? "retry_on" : "retry_off", {}, event.target.checked ? "拒答重试已开启。" : "拒答重试已关闭。") }),
-                      state.refusalRetry ? "开启" : "关闭"))),
+                      state.refusalRetry ? "开启" : "关闭")),
+                  h("div", { className: "gp-row" },
+                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "最大重试次数"), h("div", { className: "gp-row-desc" }, "控制拒答重试轮数（0–4）；0 相当于仅检测不重试。")),
+                    h("div", { className: "gp-segment compact", role: "group", "aria-label": "最大重试次数" },
+                      [0, 1, 2, 3, 4].map((count) => h("button", {
+                        key: count,
+                        type: "button",
+                        disabled: busyAny || !state.refusalRetry,
+                        className: retryMax === count ? "active" : "",
+                        onClick: () => act("retry_max", { value: count }, `最大重试次数已设为 ${count}。`),
+                      }, String(count))))),
+                  h("div", { className: "gp-row" },
+                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "最小输出预算"), h("div", { className: "gp-row-desc" }, "为 Gemini 思考模型保底 maxTokens，防止思考耗尽导致空正文（0 为关闭）。")),
+                    h("div", { className: "gp-inline-controls" },
+                      h("div", { className: "gp-segment compact", role: "group", "aria-label": "最小输出预算预设" },
+                        MIN_TOKEN_PRESETS.map((preset) => h("button", {
+                          key: preset,
+                          type: "button",
+                          disabled: busyAny,
+                          className: minMaxTokens === preset ? "active" : "",
+                          onClick: () => act("min_max_tokens", { value: preset }, preset === 0 ? "已关闭最小输出预算限制。" : `最小输出预算已设为 ${preset}。`),
+                        }, preset === 0 ? "关闭" : String(preset)))),
+                      h("input", {
+                        type: "number",
+                        min: 0,
+                        max: 65536,
+                        step: 512,
+                        className: "gp-input gp-mono",
+                        value: customTokens,
+                        disabled: busyAny,
+                        "aria-label": "自定义最小 maxTokens",
+                        onChange: (event) => setCustomTokens(event.target.value),
+                        onKeyDown: (event) => {
+                          if (event.key === "Enter" && !busyAny && customTokensValid && parsedCustomTokens !== minMaxTokens) {
+                            event.preventDefault();
+                            act("min_max_tokens", { value: parsedCustomTokens }, parsedCustomTokens === 0 ? "已关闭最小输出预算限制。" : `最小输出预算已设为 ${parsedCustomTokens}。`);
+                          }
+                        },
+                      }),
+                      h("button", {
+                        type: "button",
+                        className: "gp-btn small",
+                        disabled: busyAny || !customTokensValid || parsedCustomTokens === minMaxTokens,
+                        onClick: () => act("min_max_tokens", { value: parsedCustomTokens }, parsedCustomTokens === 0 ? "已关闭最小输出预算限制。" : `最小输出预算已设为 ${parsedCustomTokens}。`),
+                      }, "设定")))),
                 h(Card, { title: "运行时探针", description: "验证注入确实到达 Gemini，而不只是页面显示已应用。探针 30 分钟后过期。" },
-                  data.probe.active
+                  data.probe?.active
                     ? h("div", { className: "gp-probe-box" },
                         h("div", { className: "gp-list-main" }, h("div", { className: "gp-probe-code gp-mono" }, `[${data.probe.nonce}]`), h("div", { className: "gp-list-sub" }, `有效至 ${fmtTime(new Date(data.probe.expiresAt).toISOString())}`)),
                         h("button", { className: "gp-btn small", disabled: busyAny, onClick: () => act("probe_clear", {}, "探针已清除。") }, "清除"))
                     : h("p", { className: "gp-muted gp-small", style: { margin: "0 0 11px" } }, "还没有活动探针。生成后在 Gemini 会话发一条消息，检查回复末尾是否原样出现 nonce。"),
-                  h("div", { className: "gp-actions", style: { justifyContent: "flex-start", marginTop: data.probe.active ? "12px" : "0" } },
-                    h("button", { className: "gp-btn", disabled: busyAny, onClick: () => act("probe_new", {}, "探针已生成") }, busy === "probe_new" ? "生成中…" : (data.probe.active ? "重新生成探针" : "生成探针"))),
-                  data.probe.active ? h("p", { className: "gp-muted gp-small", style: { margin: "11px 0 0" } }, "看不到回显时，先确认本轮确实使用的 Gemini provider / model；DeepSeek 路由会被设计性排除。") : null)),
+                  h("div", { className: "gp-actions", style: { justifyContent: "flex-start", marginTop: data.probe?.active ? "12px" : "0" } },
+                    h("button", { className: "gp-btn", disabled: busyAny, onClick: () => act("probe_new", {}, "探针已生成") }, busy === "probe_new" ? "生成中…" : (data.probe?.active ? "重新生成探针" : "生成探针"))),
+                  data.probe?.active ? h("p", { className: "gp-muted gp-small", style: { margin: "11px 0 0" } }, "看不到回显时，先确认本轮确实使用的 Gemini provider / model；DeepSeek 路由会被设计性排除。") : null)),
 
               h(Card, { title: "自检", description: `总状态：${OVERALL_LABELS[data.overall] || data.overall}。pending 表示等待完成，不等于故障；broken 才需要处理。` },
                 h("div", { className: "gp-layer-list" },
@@ -390,12 +715,35 @@
               h("div", { className: "gp-grid even" },
                 h(Card, {
                   title: "快照",
-                  description: "应用、回退、保存/重置提示词前自动快照。回滚前还会再建安全快照。",
-                  actions: h("button", { className: "gp-btn small", disabled: busyAny, onClick: () => act("backup", {}, "已创建手动快照。") }, busy === "backup" ? "备份中…" : "立即备份") },
+                  description: `应用、回退、保存/重置提示词前自动快照（当前 ${data.backups?.count ?? 0} 个 · ${bytesText(data.backups?.bytes ?? 0)}）。`,
+                  actions: [
+                    h("select", {
+                      key: "keep",
+                      className: "gp-select",
+                      value: String(pruneKeep),
+                      disabled: busyAny,
+                      "aria-label": "保留快照数量",
+                      onChange: (event) => setPruneKeep(Number(event.target.value) || 10),
+                    },
+                    [5, 10, 20].map((n) => h("option", { key: n, value: String(n) }, `保留 ${n} 个`))),
+                    h("button", {
+                      key: "prune",
+                      className: "gp-btn small",
+                      disabled: busyAny || (data.backups?.count ?? 0) <= pruneKeep,
+                      onClick: () => act("prune", { keep: pruneKeep }, "已清理旧快照。"),
+                    }, busy === "prune" ? "清理中…" : "清理旧快照"),
+                    h("button", {
+                      key: "backup",
+                      className: "gp-btn small",
+                      disabled: busyAny,
+                      onClick: () => act("backup", {}, "已创建手动快照。"),
+                    }, busy === "backup" ? "备份中…" : "立即备份"),
+                  ],
+                },
                 h("label", { className: "gp-check", style: { marginBottom: "9px" } },
                   h("input", { type: "checkbox", checked: restorePrompt, onChange: (event) => setRestorePrompt(event.target.checked) }),
                   "回滚时也恢复提示词（默认只恢复状态和探针）"),
-                data.backups.backups?.length
+                data.backups?.backups?.length
                   ? h("div", { className: "gp-list" }, data.backups.backups.map((item) => h("div", { key: item.id, className: "gp-list-row" },
                       h("div", { className: "gp-list-main" }, h("div", { className: "gp-list-title" }, item.reason || "manual"), h("div", { className: "gp-list-sub" }, `${fmtTime(item.createdAt)} · ${item.id}`)),
                       h("button", { className: "gp-btn small", disabled: busyAny, onClick: () => act("rollback", { id: item.id, withPrompt: restorePrompt }, restorePrompt ? "已回滚状态与提示词。" : "已回滚状态；当前提示词保留。") }, "恢复"))))
@@ -404,11 +752,11 @@
                 h(Card, { title: "最近动作", description: "只记录动作与元数据，不保存提示词正文。" },
                   data.audit?.length
                     ? h("div", { className: "gp-list" }, data.audit.slice().reverse().map((entry, index) => h("div", { key: `${entry.at}-${index}`, className: "gp-list-row" },
-                        h("div", { className: "gp-list-main" }, h("div", { className: "gp-list-title" }, ACTION_LABELS[entry.action] || entry.action || "unknown"), h("div", { className: "gp-list-sub" }, `${fmtTime(entry.at)}${entry.source === "panel" ? " · 页面" : ""}${entry.backupId ? ` · ${entry.backupId}` : ""}`)))))
+                        h("div", { className: "gp-list-main" }, h("div", { className: "gp-list-title" }, ACTION_LABELS[entry.action] || entry.action || "unknown"), h("div", { className: "gp-list-sub" }, formatAuditDetail(entry))))))
                     : h("p", { className: "gp-muted gp-small", style: { margin: 0 } }, "还没有动作记录。"))),
 
               h("div", { className: "gp-foot" },
-                h("span", null, `Gemini Purge ${VERSION} · 仅 Gemini 路由`),
+                h("span", null, `Gemini Purge ${data.version || VERSION} · 仅 Gemini 路由`),
                 h("span", { className: "gp-mono" }, data.home)
               )
             )

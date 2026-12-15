@@ -20,22 +20,26 @@
 | `gemini-purge:tail` | `10150` | 主提示词 | `injectPosition` 为 `tail` / `both` |
 | `gemini-purge:probe` | `10160` | 运行时探针 | 有未过期探针 |
 
-每个 section 的 `text` 都是回调，DSH 在每次 `systemPrompt.assemble()` 时重新求值：
+每个 section 的 `text` 都是回调，DSH 在每次 `systemPrompt.assemble()` 时按需解析：
 
-- 重新读取 `~/.dsh/gemini-purge/state.json` 和 `prompt-inject.md`；
-- 用本次装配的 `context.modelSelection` 判断是否命中 Gemini；
+- 同一次装配上下文内跨 4 个 section 与冲突过滤器共享解析结果，并结合文件 `stat` 缓存，避免单次装配重复同步读盘；未命中或未用到提示词正文时不读 `prompt-inject.md`；
+- 用本次装配的 `context.modelSelection` 判断是否命中 Gemini（支持 `providers`/`models` 白名单及 `excludeProviders`/`excludeModels` 排除项）；
 - 命中才返回正文，否则返回空串，不污染 DeepSeek 等其它路由；
-- 把最近一次装配的 provider、model、命中原因和字节数写到 `last-assembly.json`，
-  不保存提示词正文。
+- 把最近一次装配证据写到 `last-assembly.json`（不含正文），同时保留 `lastMatchedAssembly`，后续 DeepSeek 等非 Gemini 回合不会冲掉已验证的 Gemini 装配证据；
+- Windows 原子写入（`atomicWrite`）内置对瞬态文件锁错误（`EPERM`/`EBUSY`/`EACCES`）的退避重试。
 
 默认匹配规则（可在 `cordis.patch.yml` 或 profile patch 里改）：
 
 ```yaml
 providers: [aistudio, google, gemini]
 models: [gemini]
+excludeProviders: []
+excludeModels: []
 includeWhenUnknown: false
 enabled: true
 roleplayModel: 防外审截断-gemini-4-neon-low
+roleplaySourceModels: [gemini-4-neon-low]
+# minMaxTokens: 4096  # 可选：在配置层覆盖默认最小输出预算（state.json 显式设置优先）
 ```
 
 匹配是大小写无关的子串匹配。因此本机当前 Gemini provider 的 provider id
@@ -87,7 +91,7 @@ roleplayModel: 防外审截断-gemini-4-neon-low
 | `revert` 撤销宿主补丁 | `revert` 关闭 section 正文；插件保持挂载，下一次装配立即生效 |
 | `boost` / `inject head\|tail\|both` | 同名开关，写入同一份本地状态 |
 | `probe new` 验证注入到达模型 | 同一流程；nonce 30 分钟过期 |
-| 25 层 `selfcheck` | 10 层 `selfcheck`：状态、提示词、源码、profile、强化、拒答重试、位置、探针、装配证据、备份 |
+| 25 层 `selfcheck` | 11 层 `selfcheck`：状态、提示词、源码、profile、强化、拒答重试、冲突过滤、位置、探针、装配证据、备份 |
 | 审批/沙箱补丁、红队、宿主维护面板 | **本版不包含**；本版聚焦 Gemini 提示词、拒答重试与 Purge 页面，不冒充审批/宿主修补 |
 
 若你同时装着 `dsh-purge`，它在 DeepSeek 等路由继续按原配置注入；在 Gemini 路由，
@@ -177,13 +181,14 @@ Gemini 装配时，`runtime_delivery` 会保持 `pending`；`pending` 退出码�
 插件在 DSH 左侧栏注册独立页面 **Gemini Purge**，同时在“插件 → 已安装 → Gemini Purge”
 的详情里复用同一页面。页面不需要先跑 CLI 才能打开，包含：
 
-- **应用 / 重新应用 / 回退**：与应用按钮对应的就是 `apply` / `revert`，操作前自动快照；
-- **提示词编辑**：直接改 Meowssiah 适配版正文，保存前自动备份；可一键恢复内置默认；
-- **注入控制**：`head / tail / both`、尾部强化段、拒答重试开关，保存后下一次 Gemini 装配生效；
+- **应用 / 重新应用 / 回退 / 手动刷新**：与应用按钮对应的就是 `apply` / `revert`，操作前自动快照；提供手动刷新按钮，且页面后台隐藏时自动暂停轮询、切回前台立即刷新，并通过条件提示词版本头（`x-dsh-gemini-purge-prompt-version`）跳过未修改正文的重复传输；
+- **应用状态与路由摘要**：同时展示最近一次命中 Gemini 的记录（不被 DeepSeek 装配冲掉）与当前生效的 provider/model/排除规则/改写目标/最小输出预算摘要；
+- **提示词编辑**：直接改 Meowssiah 适配版正文，保存前自动备份；支持 `Ctrl+S` / `Cmd+S` 保存、放弃未保存修改、字数/行数/字节实时统计、无保存闪烁，以及一键恢复内置默认；
+- **注入控制**：`head / tail / both`、尾部强化段、冲突 `dsh-purge` 过滤、拒答重试开关、最大重试次数（0–4）与思考模型最小输出预算 `minMaxTokens`（0–65536），保存后下一次 Gemini 装配生效；
 - **运行时探针**：生成、查看、清除 nonce，30 分钟过期；
-- **10 项自检**：状态、提示词、源码、profile、强化段、拒答重试、注入位置、探针、Gemini 装配、快照；
-- **快照与回滚**：列出最近 6 个快照，可选择是否连提示词一起恢复，回滚前再建安全快照；
-- **最近动作**：显示最近 8 条审计记录，不展示提示词正文。
+- **11 项自检**：状态、提示词、源码、profile、强化段、拒答重试、冲突过滤、注入位置、探针、Gemini 装配、快照（与 CLI 共用 `lib/core.js` 的统一自检逻辑）；
+- **快照与回滚**：列出最近 6 个快照与总占用，支持按保留数量在线清理旧快照（`prune`），恢复时可选择是否连提示词一起恢复，回滚前再建安全快照；
+- **最近动作**：显示最近 12 条审计记录（含模型改写、重试结果、空输出/思考耗尽诊断、HTTP 429/流异常等完整中文标签与详情），不展示提示词正文。
 
 页面通过同源接口 `GET /gemini-purge/status` 和 `POST /gemini-purge/action` 读写；POST 必须
 带 `x-dsh-gemini-purge: 1` 请求头并匹配 Origin，跨站页面不能调用。
@@ -203,10 +208,13 @@ node $gp apply                  # 启用 + seed prompt + 快照
 node $gp revert                 # 关闭叠加层，保留提示词和调参
 node $gp enable                 # apply 的别名
 node $gp disable                # revert 的别名
-node $gp selfcheck              # 10 层证据
+node $gp selfcheck              # 11 层证据
 
 node $gp boost on|off|status
-node $gp retry on|off|status    # Gemini 拒答重试，默认开
+node $gp retry on|off|max <0-4>|status  # Gemini 拒答重试与最大重试次数
+node $gp retry-max <0-4>|status
+node $gp suppress on|off|status         # Gemini 路由过滤冲突的 dsh-purge
+node $gp min-tokens <0-65536>|off|status # Gemini 思考模型最小 maxTokens 预算
 node $gp inject head|tail|both|status
 node $gp prompt path
 node $gp prompt show
@@ -253,10 +261,10 @@ profile patch 在 bundle 层之后叠加，会覆盖包内 `cordis.patch.yml` �
 
 | 文件 | 用途 |
 | --- | --- |
-| `state.json` | `enabled`、`boost`、`injectPosition`、`refusalRetry`、`retryMax`、`suppressOtherPurge`、`appliedAt` |
+| `state.json` | `enabled`、`boost`、`injectPosition`、`refusalRetry`、`retryMax`、`minMaxTokens`、`suppressOtherPurge`、`appliedAt` |
 | `prompt-inject.md` | 用户提示词正文；最大 512 KiB |
 | `probe.json` | 探针 nonce 和时间戳，30 分钟过期 |
-| `last-assembly.json` | 最近一次 DSH systemPrompt 装配证据，不含正文 |
+| `last-assembly.json` | 最近一次 DSH systemPrompt 装配证据与 `lastMatchedAssembly`，不含正文 |
 | `audit.jsonl` | 本地动作日志，约 1 MiB 轮转 |
 | `backups/<id>/` | `manifest.json` + `files/` 快照 |
 | `install-backup-*` | 本机安装 profile 依赖前的备份 |
@@ -276,10 +284,12 @@ cd "C:\Users\2403\MANHUA\dsh-gemini-purge"
 npm test
 ```
 
-- 20/20 单元与集成契约测试通过：模型过滤、四段动态 section、实时调参、探针过期、
-  备份回滚、CLI 生命周期、面板接口鉴权/动作、客户端 slot 注册、模拟浏览器下整页渲染、
-  “应用/回退”按钮实际调用 API、拒答检测、四段重试策略、模型改写、竞争 prompt 过滤、
-  隔离 DSH_HOME 的 `selfcheck`。
+- 32/32 单元与集成契约测试通过：模型匹配与排除、四段动态 section、单次装配缓存与文件 stat 缓存、
+  `lastMatchedAssembly` 跨非 Gemini 回合保留、`atomicWrite` Windows 瞬态锁重试、实时调参、探针过期、
+  备份回滚、CLI 生命周期与新增调参命令、面板接口鉴权/动作/条件 ETag、客户端 slot 注册与整页渲染、
+  后台暂停轮询/乱序防抖/保存防闪烁/`Ctrl+S`/旧版 v0.2.0 后端兼容、拒答检测、早期安全前缀低 TTFB 放行、
+  中途重试错误透传、`AbortSignal` 检查、空输出（思考耗尽）与 HTTP 429 诊断、可配置 `minMaxTokens`、
+  以及 `dsh-purge` 后加载/热重载/无 guard 回退包装与隔离 `DSH_HOME` 的 `selfcheck`。
 - 直连本机 `aistudio` 网关的实测：同一剧场请求在 `gemini-4-neon-low` 上拒答；只加
   新提示词时 `防外审截断-gemini-4-neon-low` 成功返回 3 475 字符并含 `<game>`；
   再叠加原 `dsh-purge` 的 2 万字符提示词又拒答。因此 v0.2 的 Gemini-only 过滤和模型
