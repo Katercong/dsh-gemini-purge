@@ -64,6 +64,7 @@ function usage() {
     "  boost [on|off|status]        Trailing reinforcement section",
     "  retry [on|off|max <0-4>|status]  Retry a Gemini refusal through llm/stream",
     "  retry-max [<0-4>|status]     Max refusal retries (0-4)",
+    "  continue-max [<0-2>|status]  Max mid-stream cutoff continuations (0-2)",
     "  suppress [on|off|status]     Suppress competing dsh-purge prompt on Gemini",
     "  min-tokens [<0-65536>|off|status]  Minimum maxTokens budget for Gemini",
     "  inject <head|tail|both|status>  Where the main prompt section is placed",
@@ -210,6 +211,27 @@ function commandRetryMax(args) {
   const state = writeState({ retryMax: value }, home);
   logAudit(home, "tuning_setting", { key: "retryMax", value: state.retryMax });
   emit({ ok: true, retryMax: state.retryMax, restartRequired: false });
+}
+
+function commandContinueMax(args) {
+  const home = HOME();
+  if (args.length === 0) {
+    emit({ ok: true, maxContinuations: readState(home).maxContinuations });
+    return;
+  }
+  const sub = String(args[0]).trim().toLowerCase();
+  if (sub === "status") {
+    emit({ ok: true, maxContinuations: readState(home).maxContinuations });
+    return;
+  }
+  if (!/^\d+$/.test(sub)) throw new Error("usage: continue-max <0-2|status>");
+  const value = Number(sub);
+  if (!Number.isInteger(value) || value < 0 || value > 2) {
+    throw new Error("usage: continue-max <0-2|status>");
+  }
+  const state = writeState({ maxContinuations: value }, home);
+  logAudit(home, "tuning_setting", { key: "maxContinuations", value: state.maxContinuations });
+  emit({ ok: true, maxContinuations: state.maxContinuations, restartRequired: false });
 }
 
 function commandRetry(args) {
@@ -404,6 +426,9 @@ export async function runCli(argv) {
       return;
     case "retry-max":
       commandRetryMax(args);
+      return;
+    case "continue-max":
+      commandContinueMax(args);
       return;
     case "suppress":
       commandBooleanSetting("suppressOtherPurge", "suppress", args);

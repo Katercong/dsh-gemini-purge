@@ -12,7 +12,7 @@
       const useRef = typeof React.useRef === "function"
         ? React.useRef
         : ((initial) => useState(() => ({ current: initial }))[0]);
-      const VERSION = "0.3.1";
+      const VERSION = "0.3.2";
 
       const CSS = `
 .gp-page {
@@ -224,6 +224,7 @@
         cooldowns_cleared: "清空冷却",
         refusal_retry: "触发拒答重试",
         refusal_retry_outcome: "重试结果",
+        mid_stream_continue: "半途截断续写",
         retry_hook_error: "重试钩子异常",
         empty_output: "空输出诊断",
         stream_error: "流式异常",
@@ -233,6 +234,7 @@
         boost: "尾部强化",
         refusalRetry: "拒答重试",
         retryMax: "最大重试",
+        maxContinuations: "半途续写",
         suppressOtherPurge: "过滤 dsh-purge",
         minMaxTokens: "最小输出预算",
         injectPosition: "注入位置",
@@ -404,6 +406,12 @@
             if (entry.reasoningChars) parts.push(`思考 ${safeText(entry.reasoningChars)} 字`);
             if (entry.maxTokens) parts.push(`maxTokens=${safeText(entry.maxTokens)}`);
             if (entry.finishReason) parts.push(safeText(entry.finishReason));
+            break;
+          case "mid_stream_continue":
+            if (entry.count) parts.push(`第 ${safeText(entry.count)} 次`);
+            if (entry.reason) parts.push(safeText(entry.reason));
+            if (entry.chars) parts.push(`已吐 ${safeText(entry.chars)} 字`);
+            if (entry.model) parts.push(safeText(entry.model));
             break;
           case "stream_error":
             parts.push(entry.rateLimited ? "HTTP 429 限流" : (safeText(entry.status) ? `HTTP ${safeText(entry.status)}` : "流异常"));
@@ -610,6 +618,7 @@
         const routing = data.routing || null;
         const caps = Array.isArray(data.capabilities) ? data.capabilities : [];
         const retryMax = Number.isInteger(state.retryMax) ? state.retryMax : 3;
+        const maxContinuations = Number.isInteger(state.maxContinuations) ? state.maxContinuations : 2;
         const minMaxTokens = Number.isInteger(routing?.minMaxTokens)
           ? routing.minMaxTokens
           : (Number.isInteger(state.minMaxTokens) ? state.minMaxTokens : 4096);
@@ -798,6 +807,16 @@
                         disabled: busyAny || !state.refusalRetry,
                         className: retryMax === count ? "active" : "",
                         onClick: () => act("retry_max", { value: count }, `最大重试次数已设为 ${count}。`),
+                      }, String(count))))),
+                  h("div", { className: "gp-row" },
+                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "半途截断续写"), h("div", { className: "gp-row-desc" }, "正文中途因安全拦截、maxTokens 或未闭合代码块截断时，自动无缝续写次数（0–2）。")),
+                    h("div", { className: "gp-segment compact", role: "group", "aria-label": "半途截断续写次数" },
+                      [0, 1, 2].map((count) => h("button", {
+                        key: count,
+                        type: "button",
+                        disabled: busyAny,
+                        className: maxContinuations === count ? "active" : "",
+                        onClick: () => act("max_continuations", { value: count }, count === 0 ? "半途截断自动续写已关闭。" : `半途截断续写上限已设为 ${count} 次。`),
                       }, String(count))))),
                   h("div", { className: "gp-row" },
                     h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "最小输出预算"), h("div", { className: "gp-row-desc" }, "为 Gemini 思考模型保底 maxTokens，防止思考耗尽导致空正文（0 为关闭）。")),

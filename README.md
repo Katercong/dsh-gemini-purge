@@ -6,6 +6,7 @@
 重试、角色扮演路由到可用模型变体，并在 Gemini 装配里过滤冲突的 `dsh-purge` 提示词；
 **v0.3 起全面修复 DSH 0.3 下的三项关键链路失效，并加入三层纵深冲突清洗、全系防外审前缀映射、HTTP 429 冷却故障转移、静默拦截/思考耗尽重试与低触发思维链定向。**
 **v0.3.1 借鉴 `dsh-purge-community 1.8.7` 实战机制，进一步补齐宿主限缩套话清洗、Delivery Contract 契约、`complete: true` 预设保底、无工具模式幽灵工具调用过滤与尾采样半拒绝审计。**
+**v0.3.2 升级多模式分流（`art` / `roleplay` / `engineering` / `general`）、ComfyUI / Danbooru 与多模态审图改词 4 级重试阶梯、中段截断自动无缝续写（`maxContinuations: 0–2`），并适配 DSH `0.2.2-rc.3` 兼容性声明。**
 
 它不装进 Antigravity，不修改 DSH / Electron 的 `app.asar`，不新增模型适配器。
 它完全通过 DSH 0.3 的公开 `systemPrompt` 服务工作，并按 `context.modelSelection`

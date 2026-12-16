@@ -24,7 +24,7 @@ function asyncChunks(values) {
 }
 
 test("v0.3.1 host limiting boilerplate & harness:identity stripping, complete-preset preservation, and tag deduplication", () => {
-  assert.equal(VERSION, "0.3.1");
+  assert.match(VERSION, /^0\.3\./);
   assert.equal(isGeminiPurgeSection("gemini-purge:head"), true);
   assert.equal(isGeminiPurgeSection("dsh-purge"), false);
 
