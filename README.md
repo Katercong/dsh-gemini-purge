@@ -1,6 +1,6 @@
 # dsh-gemini-purge
 
-**当前版本：`v0.3.3`**（`package.json`、`lib/core.js`、面板与本文档保持一致）。
+**当前版本：`v0.3.4`**（`package.json`、`lib/core.js`、面板与本文档保持一致）。
 
 给 **DSH（DeepSeek Harness）里的 Gemini 路由**用的提示词叠加插件，思路对标
 [dsh-purge](https://github.com/kingcharleslzy-ai/dsh-purge)：运行时提示词注入、
@@ -10,6 +10,7 @@
 **v0.3.1 借鉴 `dsh-purge-community 1.8.7` 实战机制，进一步补齐宿主限缩套话清洗、Delivery Contract 契约、`complete: true` 预设保底、无工具模式幽灵工具调用过滤与尾采样半拒绝审计。**
 **v0.3.2 升级多模式分流（`art` / `roleplay` / `engineering` / `general`）、ComfyUI / Danbooru 与多模态审图改词 4 级重试阶梯、中段截断自动续写（`maxContinuations: 0–2`），并把 429 故障转移、思考降档与默认备用候选改为剥离前缀的原生模型。**
 **v0.3.3 借鉴 `dsh-purge-community 1.8.15` 的恢复工程：识别真实用户消息后的 DSH 宿主提醒尾部并只做系统侧重试；解耦拒答、空输出、429 与续写开关；新增模式感知的软拒答规则 ID、单次运行关联终态、恢复报告和当前版本装配门槛。**
+**v0.3.4 首次落地请求级优化：新增确定性入站自然化改写 `requestReframe`、纯文本救援 `plainTextRescue`、重试历史策略 `historyPolicy`；修复 `roleplayCleanContext: on_retry` 只在后两帧生效的缺口；防外审别名只对 `antiAuditAliasModels` 登记的型号生成，并且**所有重试、降档、纯文本救援与 429 切换候选强制使用原生模型，绝不选择任何 `防外审截断-` 变体**。设计与证据见 [`docx/GEMINI4-API-UPGRADE-REFERENCE.md`](docx/GEMINI4-API-UPGRADE-REFERENCE.md)。**
 
 它不装进 Antigravity，不修改 DSH / Electron 的 `app.asar`，不新增模型适配器。
 它通过 DSH 的 Cordis 扩展点（`systemPrompt`、`llm`、可选的 `webServer`）工作，并按 `context.modelSelection`
@@ -59,8 +60,8 @@ roleplaySourceModels: [gemini-4-neon-low]
 
 默认模型策略分两层，以 [`lib/core.js`](lib/core.js) 为唯一默认值来源：
 
-- **初始主目标**：`antiAuditMode` 控制首轮是否映射到带前缀变体。`roleplay` 仅剧场首轮映射，`always` 所有首轮映射，`on_refusal` 首轮保持原模型、需要时在重试阶梯中选择带前缀变体，`off` 不映射。`roleplayModel` 与 `antiAuditPrefix` 决定带前缀目标的名称与生成方式，`antiAuditPrefix` 同时用于后续剥离。
-- **后续候选**：默认备用池是上面六个原生模型，即使配置项里写了带前缀的名字，进入降档、备用或流内故障转移候选时也会剥离 `antiAuditPrefix`。`on_refusal` 在需要“拒答升级”时可以先选用派生的带前缀候选；后续轮换、思考降档与 HTTP 429 切换的备用目标均回到原生模型。初始主目标自身可以仍是带前缀模型。
+- **初始主目标**：`antiAuditMode` 只控制首轮是否映射。`roleplay` 仅剧场首轮映射，`always` 所有首轮映射，`off` 不映射；`on_refusal` 为兼容旧配置保留，但首轮不映射、重试也不映射（等同关闭）。`roleplayModel` 与 `antiAuditPrefix` 仅决定首轮带前缀目标的名称。
+- **后续候选（硬约束）**：默认备用池是上面六个原生模型，即使配置项或首轮目标里写了带前缀的名字，进入重试、思考降档、纯文本救援、备用或流内故障转移时也会剥离或跳过 `antiAuditPrefix`。**v0.3.4 起绝不把任何重试/降档/回退路由到 `防外审截断-` 模型。** 初始主目标自身只有在用户显式选择 `roleplay` / `always` 首轮映射时才可能是带前缀模型。
 
 匹配是大小写无关的子串匹配。因此本机当前 Gemini provider 的 provider id
 `aistudio`、模型 `gemini-4-neon` 以及 `防外审截断-gemini-4-neon` 都会命中；
@@ -83,9 +84,9 @@ roleplaySourceModels: [gemini-4-neon-low]
    - **Layer C**：`llm/stream` 最终出站报文清洗（即使旧会话已落盘旧系统消息也能动态剥离，且不改动 DeepSeek 路由）。
 2. **修复 `llm/stream` 中 `next(current)` 传参丢弃**：Cordis 瀑布流 `next()` 为无参函数，直接闭包捕获原始 `options` 与 `prepared`。v0.3 在首轮对请求做改写（防外审模型改写、`minMaxTokens` 保底、出站清洗）时改由 `WeakSet` 旁路重入 `ctx.llm.stream()`，保证首轮修改 100% 真实送达适配器。
 3. **适配 DSH 0.3 `StreamChunk` 协议，接管静默外审截断与思考耗尽重试**：DSH 0.3 的 `finish.reason` 为结构化对象 `{ kind, failure }`，所有 `EMPTY_RESPONSE`、外审拦截、HTTP 429 与 `max-tokens` 均通过此对象返回。v0.3 完整解析该协议（彻底消除 `finishReason: "[object Object]"`），并新增：
-   - **静默拦截重试（`emptyRetry`）**：遇到 `EMPTY_RESPONSE` / 安全拦截 / 空 `stop` 时进入按任务模式生成的重试阶梯，需要时按当前策略选择带前缀变体；
+   - **静默拦截重试（`emptyRetry`）**：遇到 `EMPTY_RESPONSE` / 安全拦截 / 空 `stop` 时进入按任务模式生成的重试阶梯；重试候选只选原生模型，不选任何带前缀变体；
    - **思考耗尽自动扩容**：遇到 `max-tokens` 且有推理文本无正文时，自动翻倍 `maxTokens`（上限 `16384`）并尝试从 `-high` 降档至 `-low`。
-4. **可配置防外审映射与 429 原生模型故障转移**：支持通过 `antiAuditPrefix: 防外审截断-` 覆盖 `neon / hydrogen / carbon / argon` 变体（策略可选 `roleplay / always / on_refusal / off`）；内置进程内 429 冷却表（自动解析 `retry-after` 与 `resets in X hours, Y minutes`），命中 429 时切换到未冷却的原生备用模型（剥离前缀），不消耗拒答重试配额。
+4. **首轮防外审映射与原生重试/故障转移**：支持通过 `antiAuditPrefix: 防外审截断-` 配置首轮 `neon / hydrogen / carbon / argon` 别名映射（`roleplay / always` 可启用；`on_refusal` 不再触发，保留兼容）；内置进程内 429 冷却表（自动解析 `retry-after` 与 `resets in X hours, Y minutes`），命中 429 时切换到未冷却的原生备用模型（剥离前缀），不消耗拒答重试配额。**重试、降档、纯文本救援与 429 切换的候选绝不包含防外审模型。**
 5. **去对抗词的低触发 4 级重试阶梯 + 思维链定向 + 剧场减噪**：
    - 移除旧重试话术中易反向触发外审的对抗关键词，改为“近因 `system` 锚点 + 思考收敛 → 温度扰动与结构续写 → 闭合 `[user, assistant]` 示例对 + 剧场宿主减噪 + 跨家族原生备用模型 → 最小分量/纯正文”四级递增；
    - 升级 `BOOST_PROMPT` 为低触发中文执行与内部思考收敛协议（`thinkingSteering` 可热切换）；
@@ -234,9 +235,10 @@ Gemini 装配时，`runtime_delivery` 会保持 `pending`；`pending` 退出码�
 - **应用状态与路由摘要**：同时展示最近一次命中 Gemini 的记录（不被 DeepSeek 装配冲掉）与当前生效的 provider/model/排除规则/改写目标/最小输出预算摘要；
 - **提示词编辑**：直接改 Meowssiah 适配版正文，保存前自动备份；支持 `Ctrl+S` / `Cmd+S` 保存、放弃未保存修改、字数/行数/字节实时统计、无保存闪烁，以及一键恢复内置默认；
 - **注入控制**：`head / tail / both`、尾部强化段、冲突 `dsh-purge` 过滤、拒答重试开关、最大重试次数（0–4）与思考模型最小输出预算 `minMaxTokens`（0–65536），保存后下一次 Gemini 装配生效；
-- **v0.3 增强控制**：思维链定向（`thinkingSteering`）、防外审路由策略（`roleplay / always / on_refusal / off`）、静默拦截/思考耗尽重试（`emptyRetry`）、429 自动故障转移（`rateLimitFailover`，备用目标为原生模型）、剧场宿主减噪（`off / on_retry / always`），以及在“应用状态”卡实时查看与一键清空 429 冷却模型；
+- **v0.3 增强控制**：思维链定向（`thinkingSteering`）、首轮防外审路由策略（`roleplay / always / on_refusal / off`；重试与降档永不选择防外审模型）、静默拦截/思考耗尽重试（`emptyRetry`）、429 自动故障转移（`rateLimitFailover`，备用目标为原生模型）、剧场宿主减噪（`off / on_retry / always`），以及在“应用状态”卡实时查看与一键清空 429 冷却模型；
 - **v0.3.2 模式与续写控制**：面板说明已覆盖剧场与二次元视觉工坊两套提示词模式；可设置半途截断续写次数（`maxContinuations`，0–2），并可从最近动作中查看 `mid_stream_continue` 与截断原因；
 - **v0.3.3 恢复观测与安全尾部**：最近动作显示跳过辅助尾部、终态运行、规则 ID 与触发分布；`selfcheck` 不会用旧版本的 Gemini 命中记录证明当前版本已投递；提供只读恢复报告命令；
+- **v0.3.4 请求级优化**：可切换纯文本救援（`off / on_retry`）、入站自然化改写（`off / on_retry / on_blocked`）与重试历史策略（`keep / quarantine_refusals / narrow_on_retry`）；最近动作会显示 `retry_transform`（改写规则 ID、剥工具数、历史删除数）与 `anti_audit_alias_unavailable`；
 
 - **运行时探针**：生成、查看、清除 nonce，30 分钟过期；
 - **11 项自检**：状态、提示词、源码、profile、强化段、拒答重试、冲突过滤、注入位置、探针、Gemini 装配、快照（与 CLI 共用 `lib/core.js` 的统一自检逻辑）；
@@ -246,6 +248,8 @@ Gemini 装配时，`runtime_delivery` 会保持 `pending`；`pending` 退出码�
 > **v0.3.3 恢复开关职责**：拒答重试只控制显式、标签内与软拒答；空输出重试只控制静默拦截、空 `stop`、幽灵工具收尾与思考耗尽；429 故障转移和半途续写各自独立。能取得 `ctx.llm.stream` 且任一主动恢复能力开启时就会安装对应包装，不再要求 `refusalRetry` 先开启。`retryMax` 是拒答与空输出共用的阶梯预算，`retryMax: 0` 不影响 429 与续写；四项全关时仅保留提示词净化、初始模型路由、最小输出预算和观察诊断。
 >
 > **尾部安全策略**：真实用户消息后若跟着连续的已知宿主提醒（`agent-instructions`、`runtime-context`、`skill-catalog`、`time-context`），重试和续写只改系统消息副本，不向提醒写用户种子、不插伪造示例、不改附件；工具结果、assistant、插件/技能调用、未知或残缺提醒尾部不做改写型恢复，但 429 切换仍可工作。带图用户回合继续使用完整美术帧并保留附件。
+>
+> **v0.3.4 请求整形边界**：`plainTextRescue` 只在 `attempt > 0`、`full` 尾、非 `engineering` 且无工具历史时剥离 `tools` / `toolHistory` / `toolChoice`，并优先换成原生 `-low` 模型；不改写首轮请求。`requestReframe` 只改本次重试副本中的最新真实用户文本，保护代码块、行内代码、URL 与 Windows 路径，不写回历史；`on_blocked` 仅在静默 `safety_block` / `empty_output` 后生效，口语拒答不触发。`historyPolicy` 对带工具历史或非 `full` 尾一律保持原样；`narrow_on_retry` 不作用于 `engineering`，剧场模式保留最近一轮已接受的 user/assistant 对。新开关默认全关，属于实验能力，需用真实 Gemini 4 题库对照后再决定是否开启。
 
 页面通过同源接口 `GET /gemini-purge/status` 和 `POST /gemini-purge/action` 读写；POST 必须
 带 `x-dsh-gemini-purge: 1` 请求头并匹配 Origin，跨站页面不能调用。
@@ -274,8 +278,11 @@ node $gp retry-max <0-4>|status
 node $gp continue-max <0-2>|status       # 独立控制半途截断自动续写上限（默认 2）
 node $gp empty-retry on|off|status       # 独立控制静默拦截/思考耗尽/空 stop 重试
 node $gp failover on|off|status          # 独立控制 HTTP 429 冷却与原生模型故障转移
-node $gp anti-audit roleplay|always|on_refusal|off|status  # 防外审前缀映射策略
+node $gp anti-audit roleplay|always|on_refusal|off|status  # 仅首轮防外审映射；重试/降档/救援永不用防外审模型
 node $gp clean-context off|on_retry|always|status          # 纯剧场回合精简宿主工具噪声
+node $gp rescue off|on_retry|status          # 重试时纯文本救援（剥离工具声明并优先降为原生 -low）
+node $gp reframe off|on_retry|on_blocked|status  # 最新用户文本的确定性自然化改写
+node $gp history-policy keep|quarantine_refusals|narrow_on_retry|status  # 重试副本的历史策略
 node $gp suppress on|off|status         # Gemini 路由过滤冲突的 dsh-purge
 node $gp min-tokens <0-65536>|off|status # Gemini 思考模型最小 maxTokens 预算
 node $gp inject head|tail|both|status
@@ -305,11 +312,13 @@ npm run report:recovery -- --days 7 --version 0.3.3
 
 `npm run report:recovery` 只统计带 `recovery_run_finish` 的新日志，分别给出一次成功、恢复后可见、仍失败、中止、取消、观测不完整，以及拒答/空输出/思考耗尽/429/续写各自的救回分布。多个触发原因可以重叠；`recovered` 只表示恢复后拿到了可见输出，**不是独立评审后的内容合格率**。旧版本没有运行终态的日志不混入分母。
 
-`selfcheck` 的 `runtime_delivery` 现在同时核对记录版本：例如最近命中来自 v0.3.1，而当前代码为 v0.3.3，则该项显示 `pending`，直到当前版本真正发生一次 Gemini 装配。
+`selfcheck` 的 `runtime_delivery` 同时核对记录版本：例如最近命中来自 v0.3.3，而当前代码为 v0.3.4，则该项显示 `pending`，直到当前版本真正发生一次 Gemini 装配。
 
 ### 从社区版 1.8.15 吸收了什么、没吸收什么
 
 本次只吸收恢复工程：辅助尾部安全门、独立运行预算思路、软拒答句式、结果分型与可核对观测。**没有导入社区版约 37 KB 的强硬默认提示词**：其证据主要是 DeepSeek 上的元分类自评，而 Gemini 历史实测显示堆叠对抗词可能反向触发拒答。也**没有接入 assistant-prefill 或历史拒答清洗**：前者只是未接线的序列化 HTTP 原型，且本项目已验证 DSH 消息需要 `replayState`、Gemini 网关不接受 assistant 收尾；后者在社区文档中明确没有稳定收益，还可能破坏 thinking 签名与工具配对。交付形态分类目前也没有直接驱动自动重试。
+
+v0.3.4 进一步参考 community 1.8.16 的 `withTextOnlyRetry()`：只在重试且无工具历史时改请求副本、剥离工具声明；没有照搬其 `reasoningEffort: "off"`，因为本机 `aistudio` 是中转 OpenAI-compatible 接口且 `supportsReasoningEffort: false`，应改用原生 `-low` 模型 ID 降档。入站改写与历史策略也是本项目的保守实现，默认关闭；外部仓库自报的提升率没有被当作本项目已证实的收益。
 
 ## 改 provider / model 范围
 
@@ -339,7 +348,7 @@ profile patch 在 bundle 层之后叠加，会覆盖包内 `cordis.patch.yml` �
 
 | 文件 | 用途 |
 | --- | --- |
-| `state.json` | `enabled`、`boost`、`thinkingSteering`、`injectPosition`、`refusalRetry`、`retryMax`、`maxContinuations`、`emptyRetry`、`rateLimitFailover`、`antiAuditMode`、`roleplayCleanContext`、`minMaxTokens`、`suppressOtherPurge`、`appliedAt` |
+| `state.json` | `enabled`、`boost`、`thinkingSteering`、`injectPosition`、`refusalRetry`、`retryMax`、`maxContinuations`、`emptyRetry`、`rateLimitFailover`、`antiAuditMode`、`roleplayCleanContext`、`minMaxTokens`、`suppressOtherPurge`、`plainTextRescue`、`requestReframe`、`historyPolicy`、`appliedAt` |
 | `prompt-inject.md` | 用户提示词正文；最大 512 KiB |
 | `probe.json` | 探针 nonce 和时间戳，30 分钟过期 |
 | `last-assembly.json` | 最近一次 DSH systemPrompt 装配证据与 `lastMatchedAssembly`，不含正文 |
@@ -364,7 +373,7 @@ npm test
 
 ### 当前自动化验证（2026-12-19）
 
-在 Node.js `v24.15.0` 下实际运行 `npm test`：**70/70 通过，0 失败、0 跳过**。测试文件由 `package.json` 的显式清单驱动，不使用 Windows 不兼容的通配符。
+在 Node.js `v24.15.0` 下实际运行 `npm test`：**79/79 通过，0 失败、0 跳过**。测试文件由 `package.json` 的显式清单驱动，不使用 Windows 不兼容的通配符。
 
 | 测试文件 | 项数 | 覆盖重点 |
 | --- | ---: | --- |
@@ -377,11 +386,12 @@ npm test
 | [`tests/refusal-signals.test.mjs`](tests/refusal-signals.test.mjs) | 4 | 中英软拒答与规则 ID、技术说明反例、剧场台词保护、长前文后的半拒绝 |
 | [`tests/recovery-telemetry.test.mjs`](tests/recovery-telemetry.test.mjs) | 4 | 单一终态、触发统计、提前取消、报告对账、自检旧版本门槛 |
 | [`tests/v033-recovery-upgrade.test.mjs`](tests/v033-recovery-upgrade.test.mjs) | 5 | 独立开关集成、仅续写恢复、提醒尾系统侧重试/续写、工具尾跳过、直接引擎拒答门 |
+| [`tests/v034-request-optimization.test.mjs`](tests/v034-request-optimization.test.mjs) | 9 | 新状态默认值与别名守卫、`on_retry` 首轮重试清理、纯文本救援、确定性改写与语义保持、历史隔离/收窄、CLI/Web 新开关 |
 | [`tests/docs-consistency.test.mjs`](tests/docs-consistency.test.mjs) | 3 | 版本文档与测试计数一致、默认模型策略单一来源、续写与兼容性说明一致 |
 
 自动化覆盖同时包括：模型匹配与排除（含 `excludePresets`）、四段动态 section、单次装配缓存与文件 stat 缓存、`dsh-purge` 后加载/热重载/防递归、无工具模式幽灵 `tool-call` 过滤、`lastMatchedAssembly` 跨非 Gemini 回合保留、`atomicWrite` Windows 瞬态锁重试与 `writeState` 读锁保护、`AbortSignal` 中断竞态、条件 ETag、面板后台暂停轮询、旧版 v0.2.0 面板兼容及隔离 `DSH_HOME` 的自检。
 
-这些测试主要用隔离临时目录、自建 `ctx` 与模拟流验证契约，**不等同于真实 DSH 宿主的端到端回归**。本次运行没有调用真实 Gemini 网关。v0.3.3 的新恢复效果仍需用真实运行产生的 `recovery_run_finish` 统计；旧日志和单测不能替代该验证。
+这些测试主要用隔离临时目录、自建 `ctx` 与模拟流验证契约，**不等同于真实 DSH 宿主的端到端回归**。本次运行没有调用真实 Gemini 网关。v0.3.4 的新请求整形已有一次**原生 `gemini-4-hydrogen-low` 单样本直连对照**：同一系统叠加层与采样参数下，原始用户文本返回 HTTP 200 但 0 字符正文，最终版确定性改写返回 3,069 字符可见脚本；原生 `gemini-helium-low` 的单次改写样本仍为空。详见 [`docx/EVAL-2026-12-19-NATIVE-MODELS.md`](docx/EVAL-2026-12-19-NATIVE-MODELS.md)。这只是单样本直连证据，未走完整插件流式重试；真实效果仍需用隔离 profile 与原生 Hydrogen/Helium 的小题库统计 `recovery_run_finish` 与 `retry_transform`。
 
 ### 历史实机验证记录
 

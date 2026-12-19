@@ -1,6 +1,6 @@
 {
   "name": "dsh-gemini-purge",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "DSH bundle that adds a Gemini-scoped execution overlay through the native systemPrompt service, with prompt tuning, runtime probe, self-check, backups and rollback.",
   "license": "MIT",
   "type": "module",
@@ -9,6 +9,7 @@
     ".": "./lib/index.js",
     "./core": "./lib/core.js",
     "./routing": "./lib/routing.js",
+    "./rewrite": "./lib/rewrite.js",
     "./client": "./client.js",
     "./package.json": "./package.json",
     "./cordis.patch.yml": "./cordis.patch.yml"
@@ -36,7 +37,7 @@
     "NOTICE.md"
   ],
   "scripts": {
-    "test": "node --test tests/dsh-gemini-purge.test.mjs tests/audit-regressions.test.mjs tests/v03-breakthrough.test.mjs tests/v031-community-learnings.test.mjs tests/v032-art-and-continuation.test.mjs tests/turn-tail.test.mjs tests/refusal-signals.test.mjs tests/recovery-telemetry.test.mjs tests/v033-recovery-upgrade.test.mjs tests/docs-consistency.test.mjs",
+    "test": "node --test tests/dsh-gemini-purge.test.mjs tests/audit-regressions.test.mjs tests/v03-breakthrough.test.mjs tests/v031-community-learnings.test.mjs tests/v032-art-and-continuation.test.mjs tests/turn-tail.test.mjs tests/refusal-signals.test.mjs tests/recovery-telemetry.test.mjs tests/v033-recovery-upgrade.test.mjs tests/v034-request-optimization.test.mjs tests/docs-consistency.test.mjs",
     "cli": "node bin/dsh-gemini-purge.js",
     "report:recovery": "node scripts/recovery-report.mjs"
   },

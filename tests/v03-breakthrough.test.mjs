@@ -324,7 +324,7 @@ test("v0.3 DSH 0.3 StreamChunk protocol: FinishReason object, silent safety bloc
   ]), {}, { onOutcome: (e) => toolOutcomes.push(e) })) { /* drain */ }
   assert.equal(toolOutcomes.length, 0);
 
-  // 3. Silent EMPTY_RESPONSE triggers emptyRetry and upgrades normal model -> 防外审截断-*.
+  // 3. Silent EMPTY_RESPONSE triggers emptyRetry but never routes to an anti-audit alias.
   const emptyCalls = [];
   const emptyRetries = [];
   const emptyOutcomes = [];
@@ -353,14 +353,15 @@ test("v0.3 DSH 0.3 StreamChunk protocol: FinishReason object, silent safety bloc
     retryStream: emptyFactory,
     emptyRetry: true,
     antiAuditPrefix: "防外审截断-",
-    escalationModels: ["防外审截断-gemini-4-neon-high", "防外审截断-gemini-4-neon-low"],
+    escalationModels: ["防外审截断-gemini-4-neon-high", "gemini-4-neon-low"],
     onRetry: (e) => emptyRetries.push(e),
     onOutcome: (e) => emptyOutcomes.push(e),
   })) {
     if (chunk.type === "text-delta") emptyText += chunk.text;
   }
   assert.equal(emptyCalls.length, 2);
-  assert.equal(emptyCalls[1].model, "防外审截断-gemini-4-neon-high");
+  assert.equal(emptyCalls[1].model, "gemini-4-neon-low");
+  assert.equal(emptyCalls[1].model.startsWith("防外审截断-"), false);
   assert.equal(emptyRetries[0].reason, "empty_output");
   assert.equal(emptyOutcomes.at(-1).outcome, "recovered");
   assert.match(emptyText, /门缓缓推开/);

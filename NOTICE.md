@@ -22,3 +22,10 @@ by `dsh-purge-community` 1.8.15. That project is distributed under the MIT
 License, Copyright (c) 2026 小杨; its original license and attribution remain
 with its authors. This project is independently maintained and is not endorsed
 by or affiliated with the community fork or its maintainers.
+
+The v0.3.4 retry request-shaping work was informed by community discussions of
+text-only rescue retries in `dsh-purge-community` 1.8.16 and by the public
+`antigravity-armor` research notes on request naturalization and history
+narrowing. The implementation here is independent, defaults to off, and uses
+native model-id downgrades instead of request-level reasoning-effort fields
+that the local OpenAI-compatible gateway ignores.

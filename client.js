@@ -12,7 +12,7 @@
       const useRef = typeof React.useRef === "function"
         ? React.useRef
         : ((initial) => useState(() => ({ current: initial }))[0]);
-      const VERSION = "0.3.3";
+      const VERSION = "0.3.4";
 
       const CSS = `
 .gp-page {
@@ -226,6 +226,8 @@
         refusal_retry_skipped: "跳过辅助尾重试",
         refusal_retry_outcome: "重试结果",
         recovery_run_finish: "恢复运行终态",
+        retry_transform: "重试请求整形",
+        anti_audit_alias_unavailable: "防外审别名不可用",
         mid_stream_continue: "半途截断续写",
         retry_hook_error: "重试钩子异常",
         empty_output: "空输出诊断",
@@ -245,6 +247,9 @@
         rateLimitFailover: "429 故障转移",
         roleplayCleanContext: "剧场减噪",
         thinkingSteering: "思维链定向",
+        plainTextRescue: "纯文本救援",
+        requestReframe: "入站自然化改写",
+        historyPolicy: "重试历史策略",
       };
       const OUTCOME_LABELS = {
         clean: "一次成功",
@@ -257,8 +262,11 @@
         stream_error: "流错误",
       };
       const POSITION_LABELS = { head: "头部", tail: "尾部", both: "两头" };
-      const ANTI_AUDIT_LABELS = { roleplay: "仅剧场", always: "全部", on_refusal: "拒答升级", off: "关闭" };
+      const ANTI_AUDIT_LABELS = { roleplay: "仅剧场首轮", always: "全部首轮", on_refusal: "不映射（兼容）", off: "关闭" };
       const CLEAN_CONTEXT_LABELS = { off: "关闭", on_retry: "重试时", always: "始终" };
+      const PLAIN_TEXT_RESCUE_LABELS = { off: "关闭", on_retry: "重试时" };
+      const REQUEST_REFRAME_LABELS = { off: "关闭", on_retry: "每次重试", on_blocked: "拦截后重试" };
+      const HISTORY_POLICY_LABELS = { keep: "保持", quarantine_refusals: "隔离旧拒答", narrow_on_retry: "收窄重试上下文" };
       const RETRY_REASON_LABELS = {
         empty_thinking_exhausted: "思考耗尽",
         safety_block: "外审拦截",
@@ -429,6 +437,18 @@
             if (entry.count) parts.push(`第 ${safeText(entry.count)} 次`);
             if (entry.reason) parts.push(safeText(entry.reason));
             if (entry.chars) parts.push(`已吐 ${safeText(entry.chars)} 字`);
+            if (entry.model) parts.push(safeText(entry.model));
+            break;
+          case "retry_transform": {
+            if (Array.isArray(entry.reframe) && entry.reframe.length) parts.push(`改写 ${entry.reframe.join(",")}`);
+            if (entry.historyPolicy) parts.push(`历史=${safeText(entry.historyPolicy)} 删 ${safeText(entry.historyDropped ?? 0)} 条`);
+            if (entry.contextClean) parts.push(`剧场减噪 ${safeText(entry.contextClean.strippedTools ?? 0)} 工具`);
+            if (entry.textOnlyRescue) parts.push(`纯文本救援 剥 ${safeText(entry.textOnlyRescue.strippedTools ?? 0)} 工具`);
+            if (entry.to) parts.push(`→ ${safeText(entry.to)}`);
+            break;
+          }
+          case "anti_audit_alias_unavailable":
+            parts.push("别名表未收录");
             if (entry.model) parts.push(safeText(entry.model));
             break;
           case "stream_error":
@@ -646,6 +666,9 @@
         const rateLimitFailover = state.rateLimitFailover !== false;
         const roleplayCleanContext = state.roleplayCleanContext || "on_retry";
         const thinkingSteering = state.thinkingSteering !== false;
+        const plainTextRescue = state.plainTextRescue === "on_retry" ? "on_retry" : "off";
+        const requestReframe = ["off", "on_retry", "on_blocked"].includes(state.requestReframe) ? state.requestReframe : "off";
+        const historyPolicy = ["keep", "quarantine_refusals", "narrow_on_retry"].includes(state.historyPolicy) ? state.historyPolicy : "keep";
         const cooldowns = Array.isArray(data.cooldowns) ? data.cooldowns : [];
         const profileOk = data.installedProfiles?.some((item) => item.ready);
         const busyAny = Boolean(busy);
@@ -884,7 +907,37 @@
                       }),
                       thinkingSteering ? "开启" : "关闭")),
                   h("div", { className: "gp-row" },
-                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "防外审路由策略"), h("div", { className: "gp-row-desc" }, "控制带前缀的模型映射：仅剧场用于剧场首轮，全部用于所有首轮，拒答升级仅在重试时映射，关闭则不映射。")),
+                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "纯文本救援"), h("div", { className: "gp-row-desc" }, "仅在重试、无工具历史、非工程回合剥离工具声明，并优先降为原生 -low 模型；工程与工具回合保持原样。")),
+                    h("div", { className: "gp-segment compact", role: "group", "aria-label": "纯文本救援" },
+                      ["off", "on_retry"].map((mode) => h("button", {
+                        key: mode,
+                        type: "button",
+                        disabled: busyAny,
+                        className: plainTextRescue === mode ? "active" : "",
+                        onClick: () => act("plain_text_rescue", { value: mode }, `纯文本救援已切换为“${PLAIN_TEXT_RESCUE_LABELS[mode]}”。`),
+                      }, PLAIN_TEXT_RESCUE_LABELS[mode])))),
+                  h("div", { className: "gp-row" },
+                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "入站自然化改写"), h("div", { className: "gp-row-desc" }, "只改本次重试副本中的最新用户文本，保护代码、URL 与路径；拦截后重试仅在静默拦截/空输出后触发，不写回会话。")),
+                    h("div", { className: "gp-segment compact", role: "group", "aria-label": "入站自然化改写" },
+                      ["off", "on_retry", "on_blocked"].map((mode) => h("button", {
+                        key: mode,
+                        type: "button",
+                        disabled: busyAny,
+                        className: requestReframe === mode ? "active" : "",
+                        onClick: () => act("request_reframe", { value: mode }, `入站自然化改写已切换为“${REQUEST_REFRAME_LABELS[mode]}”。`),
+                      }, REQUEST_REFRAME_LABELS[mode])))),
+                  h("div", { className: "gp-row" },
+                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "重试历史策略"), h("div", { className: "gp-row-desc" }, "隔离旧拒答只从重试副本删去历史拒答；收窄上下文仅用于叙事/通用/美术并保留最近已接受的一轮。工程与工具历史不变。")),
+                    h("div", { className: "gp-segment compact", role: "group", "aria-label": "重试历史策略" },
+                      ["keep", "quarantine_refusals", "narrow_on_retry"].map((mode) => h("button", {
+                        key: mode,
+                        type: "button",
+                        disabled: busyAny,
+                        className: historyPolicy === mode ? "active" : "",
+                        onClick: () => act("history_policy", { value: mode }, `重试历史策略已切换为“${HISTORY_POLICY_LABELS[mode]}”。`),
+                      }, HISTORY_POLICY_LABELS[mode])))),
+                  h("div", { className: "gp-row" },
+                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "首轮防外审路由策略"), h("div", { className: "gp-row-desc" }, "仅控制首轮是否映射到带前缀模型；重试、降档、纯文本救援与 429 切换永远只用原生模型。on_refusal 保留兼容但不再触发前缀映射。")),
                     h("div", { className: "gp-segment compact", role: "group", "aria-label": "防外审路由策略" },
                       ["roleplay", "always", "on_refusal", "off"].map((mode) => h("button", {
                         key: mode,

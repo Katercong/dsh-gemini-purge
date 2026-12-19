@@ -6,8 +6,11 @@ import {
   ANTI_AUDIT_MODES,
   CLEAN_CONTEXT_MODES,
   DEFAULT_PROMPT,
+  HISTORY_POLICIES,
   INJECT_POSITIONS,
   PACKAGE_NAME,
+  PLAIN_TEXT_RESCUE_MODES,
+  REQUEST_REFRAME_MODES,
   VERSION,
   backupSummary,
   clearProbe,
@@ -73,6 +76,9 @@ function usage() {
     "  failover [on|off|status]     Fail over to fallback models on rate limit/cooldown",
     "  clean-context [off|on_retry|always|status]  Strip competing context in roleplay",
     "  thinking-steering [on|off|status]  Append convergent thinking steering to boost",
+    "  rescue [off|on_retry|status]  Text-only retry rescue for non-engineering turns",
+    "  reframe [off|on_retry|on_blocked|status]  Deterministic user-request naturalization",
+    "  history-policy [keep|quarantine_refusals|narrow_on_retry|status]  Retry-time history shaping",
     "  prompt show|path             Inspect prompt-inject.md",
     "  prompt set <file>            Atomically replace prompt-inject.md",
     "  prompt reset                 Restore the shipped default prompt",
@@ -456,6 +462,15 @@ export async function runCli(argv) {
     case "thinking-steering":
       if (args.length > 1) throw new Error("usage: thinking-steering on|off|status");
       commandBooleanSetting("thinkingSteering", "thinking-steering", args);
+      return;
+    case "rescue":
+      commandEnumSetting("plainTextRescue", "rescue", PLAIN_TEXT_RESCUE_MODES, args);
+      return;
+    case "reframe":
+      commandEnumSetting("requestReframe", "reframe", REQUEST_REFRAME_MODES, args);
+      return;
+    case "history-policy":
+      commandEnumSetting("historyPolicy", "history-policy", HISTORY_POLICIES, args);
       return;
     case "prompt":
       commandPrompt(args);
