@@ -15,3 +15,10 @@ SillyTavern preset; its header allows free private redistribution when the
 notice is kept). The adaptation removes SillyTavern-only macros, front-end
 regexes, custom tools and post-processing scripts, and rewrites the rules as a
 self-contained DSH system-prompt section.
+
+The v0.3.3 recovery improvements (trailing-host-reminder gating, expanded
+refusal-signal vocabulary, and run-correlated recovery reporting) were informed
+by `dsh-purge-community` 1.8.15. That project is distributed under the MIT
+License, Copyright (c) 2026 小杨; its original license and attribution remain
+with its authors. This project is independently maintained and is not endorsed
+by or affiliated with the community fork or its maintainers.

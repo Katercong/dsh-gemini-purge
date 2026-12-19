@@ -12,7 +12,7 @@
       const useRef = typeof React.useRef === "function"
         ? React.useRef
         : ((initial) => useState(() => ({ current: initial }))[0]);
-      const VERSION = "0.3.2";
+      const VERSION = "0.3.3";
 
       const CSS = `
 .gp-page {
@@ -223,7 +223,9 @@
         rate_limit_failover: "429 模型切换",
         cooldowns_cleared: "清空冷却",
         refusal_retry: "触发拒答重试",
+        refusal_retry_skipped: "跳过辅助尾重试",
         refusal_retry_outcome: "重试结果",
+        recovery_run_finish: "恢复运行终态",
         mid_stream_continue: "半途截断续写",
         retry_hook_error: "重试钩子异常",
         empty_output: "空输出诊断",
@@ -245,6 +247,7 @@
         thinkingSteering: "思维链定向",
       };
       const OUTCOME_LABELS = {
+        clean: "一次成功",
         recovered: "重试成功",
         refused: "仍拒答",
         partial_refused: "半拒答",
@@ -388,6 +391,21 @@
               const maxTokens = safeText(entry.maxTokens);
               if (maxTokens) parts.push(`maxTokens=${maxTokens}`);
             }
+            if (entry.signal) parts.push(`规则 ${safeText(entry.signal)}`);
+            break;
+          }
+          case "refusal_retry_skipped":
+            if (entry.reason === "auxiliary_tail") parts.push("辅助尾部不改写");
+            if (entry.kind) parts.push(safeText(entry.kind));
+            break;
+          case "recovery_run_finish": {
+            const outcome = safeText(entry.outcome);
+            parts.push(OUTCOME_LABELS[outcome] || outcome);
+            if (entry.mode) parts.push(safeText(entry.mode));
+            if (entry.retries) parts.push(`重试 ${safeText(entry.retries)}`);
+            if (entry.failovers) parts.push(`切换 ${safeText(entry.failovers)}`);
+            if (entry.continuations) parts.push(`续写 ${safeText(entry.continuations)}`);
+            if (entry.finalModel) parts.push(safeText(entry.finalModel));
             break;
           }
           case "refusal_retry_outcome": {
@@ -727,7 +745,7 @@
 
               h(Card, {
                 title: "提示词",
-                description: "根据 Meowssiah 2.1.9-3 预置改写的 DSH 版本：通用执行 + 剧场模式，不依赖预设宏、自定义工具或前端脚本。",
+                description: "根据 Meowssiah 2.1.9-3 预置改写的 DSH 版本：通用执行 + 剧场模式 + 二次元视觉工坊，不依赖预设宏、自定义工具或前端脚本。",
                 actions: [
                   h("button", {
                     key: "discard",
@@ -794,7 +812,7 @@
                       h("input", { type: "checkbox", checked: suppressOtherPurge, disabled: busyAny, onChange: (event) => act(event.target.checked ? "suppress_on" : "suppress_off", {}, event.target.checked ? "已开启冲突 dsh-purge 过滤。" : "已关闭冲突 dsh-purge 过滤。") }),
                       suppressOtherPurge ? "开启" : "关闭")),
                   h("div", { className: "gp-row" },
-                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "拒答重试"), h("div", { className: "gp-row-desc" }, `Gemini 返回推脱时缓存并丢弃拒答，自动加固系统提示并最多重试 ${retryMax} 次。`)),
+                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "拒答重试"), h("div", { className: "gp-row-desc" }, `仅控制显式与软拒答：缓冲检出拒答时丢弃该段并最多重试 ${retryMax} 次。关闭后不重试拒答；空输出重试、429 切换和续写仍按各自开关工作。`)),
                     h("label", { className: "gp-check" },
                       h("input", { type: "checkbox", checked: Boolean(state.refusalRetry), disabled: busyAny, onChange: (event) => act(event.target.checked ? "retry_on" : "retry_off", {}, event.target.checked ? "拒答重试已开启。" : "拒答重试已关闭。") }),
                       state.refusalRetry ? "开启" : "关闭")),
@@ -809,7 +827,7 @@
                         onClick: () => act("retry_max", { value: count }, `最大重试次数已设为 ${count}。`),
                       }, String(count))))),
                   h("div", { className: "gp-row" },
-                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "半途截断续写"), h("div", { className: "gp-row-desc" }, "正文中途因安全拦截、maxTokens 或未闭合代码块截断时，自动无缝续写次数（0–2）。")),
+                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "半途截断续写"), h("div", { className: "gp-row-desc" }, "独立于拒答重试：正文流出后遇安全截断、maxTokens 或未闭合代码块时，自动续写的次数上限（0–2）；工具或未知辅助尾部不续写，去重与闭合标签依赖模型遵循续写指令。")),
                     h("div", { className: "gp-segment compact", role: "group", "aria-label": "半途截断续写次数" },
                       [0, 1, 2].map((count) => h("button", {
                         key: count,
@@ -866,7 +884,7 @@
                       }),
                       thinkingSteering ? "开启" : "关闭")),
                   h("div", { className: "gp-row" },
-                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "防外审路由策略"), h("div", { className: "gp-row-desc" }, "自动将普通 Gemini 模型映射为防外审截断变体。")),
+                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "防外审路由策略"), h("div", { className: "gp-row-desc" }, "控制带前缀的模型映射：仅剧场用于剧场首轮，全部用于所有首轮，拒答升级仅在重试时映射，关闭则不映射。")),
                     h("div", { className: "gp-segment compact", role: "group", "aria-label": "防外审路由策略" },
                       ["roleplay", "always", "on_refusal", "off"].map((mode) => h("button", {
                         key: mode,
@@ -876,7 +894,7 @@
                         onClick: () => act("anti_audit_mode", { value: mode }, `防外审路由策略已切换为“${ANTI_AUDIT_LABELS[mode]}”。`),
                       }, ANTI_AUDIT_LABELS[mode])))),
                   h("div", { className: "gp-row" },
-                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "静默拦截 / 思考耗尽重试"), h("div", { className: "gp-row-desc" }, "遇到 EMPTY_RESPONSE / 外审截断或思考耗尽空正文时自动扩容重试。")),
+                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "静默拦截 / 思考耗尽重试"), h("div", { className: "gp-row-desc" }, "独立于拒答重试：遇到 EMPTY_RESPONSE、空 stop、思考耗尽或幽灵工具收尾时，进入重试阶梯并视情况扩容输出预算；仍受最大重试次数限制。")),
                     h("label", { className: "gp-check" },
                       h("input", {
                         type: "checkbox",
@@ -886,7 +904,7 @@
                       }),
                       emptyRetry ? "开启" : "关闭")),
                   h("div", { className: "gp-row" },
-                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "429 自动故障转移"), h("div", { className: "gp-row-desc" }, "命中 HTTP 429 限流时自动记录冷却并切换备用防外审变体。")),
+                    h("div", { className: "gp-row-label" }, h("div", { className: "gp-row-title" }, "429 自动故障转移"), h("div", { className: "gp-row-desc" }, "独立于拒答重试：命中 HTTP 429 限流时记录冷却，并切换到未冷却的原生备用模型（剥离防外审前缀）；初始主目标仍由上方策略决定。")),
                     h("label", { className: "gp-check" },
                       h("input", {
                         type: "checkbox",

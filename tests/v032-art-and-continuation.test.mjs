@@ -76,7 +76,7 @@ after(() => {
 });
 
 test("v0.3.2 4-mode task detection separates art/multimodal review from engineering and roleplay", () => {
-  assert.equal(VERSION, "0.3.2");
+  assert.equal(VERSION, "0.3.3");
   assert.match(DEFAULT_PROMPT, /二次元视觉工坊/);
   assert.match(BOOST_PROMPT, /二次元视觉工坊与审图改词任务/);
 

@@ -1859,10 +1859,10 @@ test("review regressions: streaming edge cases, non-retry sync errors, and fallb
   assert.equal(errorStatus(new Error("Exceeded max 500 tokens")), 0);
   assert.equal(errorStatus({ data: { error: { code: 429, message: "RESOURCE_EXHAUSTED" } } }), 429);
 
-  // 6. Synchronous error from next(current) when refusalRetry is disabled must NOT invoke next() twice!
+  // 6. With every recovery capability disabled, a synchronous next() throw must NOT invoke next() twice.
   const root = tempDir();
   await withIsolatedEnv(root, async (home) => {
-    writeState({ enabled: true, refusalRetry: false }, home);
+    writeState({ enabled: true, refusalRetry: false, emptyRetry: false, rateLimitFailover: false, maxContinuations: 0 }, home);
     const { ctx } = fakeSystemPrompt();
     const hooks = new Map();
     ctx.on = (event, handler) => { hooks.set(event, handler); };
