@@ -398,11 +398,11 @@ test("v0.3 DSH 0.3 StreamChunk protocol: FinishReason object, silent safety bloc
   }
   assert.equal(thinkCalls.length, 2);
   assert.equal(thinkCalls[1].maxTokens, 8192);
-  assert.equal(thinkCalls[1].model, "防外审截断-gemini-4-neon-low");
+  assert.equal(thinkCalls[1].model, "gemini-4-neon-low");
   assert.equal(thinkRetries[0].reason, "empty_thinking_exhausted");
   assert.match(thinkText, /思考扩容后成功输出正文/);
 
-  // 5. HTTP 429 in finish.reason marks cooldown & transparently fails over without burning refusal retries.
+  // 5. HTTP 429 in finish.reason marks cooldown & transparently fails over to non-anti-audit model without burning refusal retries.
   const cooldowns = createModelCooldownTracker();
   const rlCalls = [];
   const rlFailovers = [];
@@ -439,15 +439,15 @@ test("v0.3 DSH 0.3 StreamChunk protocol: FinishReason object, silent safety bloc
     if (chunk.type === "text-delta") rlText += chunk.text;
   }
   assert.equal(rlCalls.length, 2);
-  assert.equal(rlCalls[1].model, "防外审截断-gemini-4-hydrogen-low");
+  assert.equal(rlCalls[1].model, "gemini-4-hydrogen-low");
   assert.equal(rlFailovers.length, 1);
   assert.equal(rlFailovers[0].fromModel, "防外审截断-gemini-4-neon-low");
-  assert.equal(rlFailovers[0].toModel, "防外审截断-gemini-4-hydrogen-low");
+  assert.equal(rlFailovers[0].toModel, "gemini-4-hydrogen-low");
   assert.equal(rlOutcomes.at(-1).outcome, "recovered");
   assert.equal(cooldowns.isCooledDown("aistudio", "防外审截断-gemini-4-neon-low"), true);
   assert.match(rlText, /备用变体接管/);
 
-  // Next turn's candidate plan automatically skips the cooled-down model!
+  // Next turn's candidate plan automatically skips the cooled-down model and downgrades to non-anti-audit model!
   const nextPlan = planCandidateModels({
     provider: "aistudio",
     model: "gemini-4-neon-low",
@@ -461,7 +461,7 @@ test("v0.3 DSH 0.3 StreamChunk protocol: FinishReason object, silent safety bloc
     },
     cooldowns,
   });
-  assert.equal(nextPlan.primary, "防外审截断-gemini-4-hydrogen-low");
+  assert.equal(nextPlan.primary, "gemini-4-neon-low");
   assert.equal(nextPlan.shiftedFromCooldown, true);
 });
 
@@ -531,7 +531,7 @@ test("v0.3 tag-aware refusal, soft refusal, low-trigger framing, sticky roleplay
   assert.equal(deriveAntiAuditModel("gemini-4-neon-high", {}), "防外审截断-gemini-4-neon-high");
   assert.equal(deriveAntiAuditModel("gemini-4-hydrogen-high", {}), "防外审截断-gemini-4-hydrogen-high");
   assert.equal(deriveAntiAuditModel("防外审截断-gemini-4-carbon-low", {}), "防外审截断-gemini-4-carbon-low");
-  assert.equal(deriveLowerThinkingModel("防外审截断-gemini-4-neon-high"), "防外审截断-gemini-4-neon-low");
+  assert.equal(deriveLowerThinkingModel("防外审截断-gemini-4-neon-high"), "gemini-4-neon-low");
   assert.equal(deriveLowerThinkingModel("防外审截断-gemini-4-neon-low"), "");
 });
 
@@ -608,4 +608,91 @@ test("v0.3 CLI, Web API, thinkingSteering toggle, and cooldown clearing work end
     assert.equal(stAfter.body.cooldowns.length, 0);
     assert.ok(readAudit(home, 20).some((e) => e.action === "cooldowns_cleared"));
   });
+});
+
+test("v0.3 429 and thinking-exhausted downgrade strategies strictly use non-anti-audit models", async () => {
+  const cooldowns = createModelCooldownTracker();
+
+  // 1. planCandidateModels: failover models (candidates for 429 failover) only contain non-anti-audit models (besides the initial primary)
+  const plan = planCandidateModels({
+    provider: "aistudio",
+    model: "gemini-4-neon-high",
+    roleplay: true,
+    state: { antiAuditMode: "roleplay", rateLimitFailover: true },
+    cfg: {
+      antiAuditPrefix: "防外审截断-",
+      roleplayModel: "防外审截断-gemini-4-neon-low",
+      roleplaySourceModels: ["gemini-4-neon-low"],
+      antiAuditFallbackModels: [
+        "防外审截断-gemini-4-neon-low",
+        "防外审截断-gemini-4-hydrogen-low",
+        "gemini-4-carbon-low",
+      ],
+    },
+    cooldowns,
+  });
+  assert.equal(plan.primary, "防外审截断-gemini-4-neon-high");
+  const subsequentFailovers = plan.failoverModels.slice(1);
+  assert.equal(subsequentFailovers.every((m) => !m.startsWith("防外审截断-")), true);
+  assert.ok(subsequentFailovers.includes("gemini-4-neon-low"));
+  assert.ok(subsequentFailovers.includes("gemini-4-hydrogen-low"));
+  assert.ok(subsequentFailovers.includes("gemini-4-carbon-low"));
+
+  // 2. When primary is cooled down, failover selects a non-anti-audit model
+  cooldowns.markRateLimited("aistudio", "防外审截断-gemini-4-neon-high", { status: 429 });
+  const shiftedPlan = planCandidateModels({
+    provider: "aistudio",
+    model: "gemini-4-neon-high",
+    roleplay: true,
+    state: { antiAuditMode: "roleplay", rateLimitFailover: true },
+    cfg: {
+      antiAuditPrefix: "防外审截断-",
+      roleplayModel: "防外审截断-gemini-4-neon-low",
+      roleplaySourceModels: ["gemini-4-neon-low"],
+      antiAuditFallbackModels: [
+        "防外审截断-gemini-4-neon-low",
+        "防外审截断-gemini-4-hydrogen-low",
+      ],
+    },
+    cooldowns,
+  });
+  assert.equal(shiftedPlan.shiftedFromCooldown, true);
+  assert.equal(shiftedPlan.primary.startsWith("防外审截断-"), false);
+  assert.equal(shiftedPlan.primary, "gemini-4-neon-low");
+
+  // 3. In-stream 429 failover strictly picks non-anti-audit models
+  const calledModels = [];
+  const factory = (cur) => {
+    calledModels.push(cur.model);
+    if (calledModels.length === 1) {
+      return asyncChunks([{
+        type: "finish",
+        reason: { kind: "error", failure: { code: "RATE_LIMIT", status: 429, message: "rate limited" } },
+      }]);
+    }
+    return asyncChunks([
+      { type: "text-delta", text: "<game>成功</game>" },
+      { type: "finish", reason: { kind: "stop" } },
+    ]);
+  };
+  const stream = streamWithRefusalRetry(factory, {
+    provider: "aistudio",
+    model: "防外审截断-gemini-4-neon-high",
+    maxTokens: 4096,
+    messages: [{ role: "user", content: "hello" }],
+  }, {
+    retryStream: factory,
+    rateLimitFailover: true,
+    antiAuditPrefix: "防外审截断-",
+    cooldowns,
+    failoverModels: [
+      "防外审截断-gemini-4-neon-high",
+      "防外审截断-gemini-4-neon-low",
+      "防外审截断-gemini-4-hydrogen-low",
+    ],
+  });
+  for await (const _c of stream) { /* drain */ }
+  assert.equal(calledModels[0], "防外审截断-gemini-4-neon-high");
+  assert.equal(calledModels[1], "gemini-4-neon-low");
+  assert.equal(calledModels[1].startsWith("防外审截断-"), false);
 });

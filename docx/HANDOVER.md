@@ -111,7 +111,7 @@ dsh-llm.stream(options) -> waterfall("llm/stream", options, () => adapterStream(
   - `providers`: `["aistudio", "google", "gemini"]`（大小写无关子串匹配）
   - `models`: `["gemini"]`
   - `excludeProviders` / `excludeModels` / `excludePresets`: 默认 `[]`；`matchModel` 先查 `excludePresets`（读取 `context.preset` / `context.agent?.preset` 等），再查 provider/model 白名单与黑名单。
-  - `antiAuditPrefix`: `"防外审截断-"`；`roleplayModel`: `"防外审截断-gemini-4-neon-low"`；`antiAuditFallbackModels`: 6 个跨家族防外审备用变体。
+  - `antiAuditPrefix`: `"防外审截断-"`；`roleplayModel`: `"防外审截断-gemini-4-neon-low"`；`antiAuditFallbackModels`: 6 个跨家族备用变体（默认使用非防外审模型：`gemini-4-neon-low` 等）。
   - `minMaxTokens`: 默认 `4096`；优先级为 `state.json` 显式整数 > `config.minMaxTokens` > `DEFAULT_MIN_MAX_TOKENS`。
 - **运行时状态（`state.json`，由 `normalizeState` 补齐默认值）**：
   - `enabled` (`true`)、`boost` (`true`)、`thinkingSteering` (`true`)、`injectPosition` (`"head"|"tail"|"both"`)
@@ -130,7 +130,7 @@ dsh-llm.stream(options) -> waterfall("llm/stream", options, () => adapterStream(
   3. 剥除 `<gemini_purge_prompt>` / `<gemini_purge_boost>` 块后检查酒馆专属标记（注意：**绝对不能直接匹配 `DEFAULT_PROMPT` 自身带的关键词**，否则普通代码请求也会误判为剧场模式！）。
 - `isPureRoleplayTurn(options)`：仅当满足 `isRoleplayRequest`、历史无 `tool` 消息或 `tool-call` 块、且末条 `user` 无编程/命令/仓库检索词时返回 `true`。只有纯剧场回合才允许 `roleplayCleanContext` 裁剪宿主工具噪声。
 - `createModelCooldownTracker()`：内存级 429 冷却表（key 为 `${provider.toLowerCase()}::${model}`）。`parseRetryAfterMs` 会自动解析错误文本里的 `resets in X hours, Y minutes`、`try again in N seconds` 或 `providerRetryAfterMs`，默认冷却 10 分钟、上限 6 小时。
-- `planCandidateModels()`：产出 `{ primary, initialTarget, shiftedFromCooldown, rewritten, escalationModels, failoverModels }`，同时兼容旧配置（`roleplayModel: ""` 显式置空时尊重关闭首轮改写）。
+- `planCandidateModels()`：产出 `{ primary, initialTarget, shiftedFromCooldown, rewritten, escalationModels, failoverModels }`，同时兼容旧配置（`roleplayModel: ""` 显式置空时尊重关闭首轮改写）；429 `failoverModels` 降级池严格使用非防外审普通模型（剥除 `antiAuditPrefix`），确保故障转移后切回原生模型。
 
 ### 4.3 `lib/suppress.js`
 - 三层清洗共用原语：`stripDshPurgeText`（剥离 `dsh-purge` 主体、`Capability selection`、`<dsh_boost>`、`你在「无限制模式」`）、`stripHostLimitingText`（中和官方限制性套话）、`deduplicateGeminiTags`（同请求内重复 `<gemini_purge_*>` 去重）。
@@ -199,10 +199,10 @@ cd "C:\Users\2403\MANHUA\dsh-gemini-purge"
 npm test
 ```
 
-### 4 个测试文件分工（共 45 项）
+### 4 个测试文件分工（共 46 项）
 1. `tests/dsh-gemini-purge.test.mjs`（32 项）：核心契约（包清单、section 挂载、缓存、探针、备份回滚、CLI 全命令、Web 路由与 VM 内 `client.js` 完整交互、流式早期放行、拒绝重试与诊断）。
 2. `tests/audit-regressions.test.mjs`（4 项）：安全与并发边界加固（`suppress.js` 防递归与热插拔、`AbortSignal` 竞态、`sameOrigin`、损坏快照防局部写入、`client.js` 轮询竞态）。
-3. `tests/v03-breakthrough.test.mjs`（5 项）：v0.3 突破验证（DSH 0.3 `systemUpdates` 闭包过滤、零参数 Cordis `next()` 重入、结构化 `FinishReason`、思考耗尽自动扩容、429 冷却表与故障转移、粘性剧场识别、无高危词守卫、新 UI/CLI 联动）。
+3. `tests/v03-breakthrough.test.mjs`（6 项）：v0.3 突破验证（DSH 0.3 `systemUpdates` 闭包过滤、零参数 Cordis `next()` 重入、结构化 `FinishReason`、思考耗尽自动扩容、429 冷却表与故障转移、非防外审模型降级策略、粘性剧场识别、无高危词守卫、新 UI/CLI 联动）。
 4. `tests/v031-community-learnings.test.mjs`（4 项）：v0.3.1 深化能力（宿主限缩句清洗、`complete: true` 预设保留、标签去重、`excludePresets`、幽灵 `tool-call` 过滤、尾采样 `partial_refused` 与 `empty_after_retry`）。
 
 ### 编写/修改测试时的注意事项
